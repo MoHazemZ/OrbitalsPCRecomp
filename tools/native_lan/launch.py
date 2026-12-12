@@ -7,6 +7,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import socket
 import subprocess
@@ -258,6 +259,15 @@ class JoinProgress:
         self.first_send = None
 
     def update(self, line, now):
+        # These lines can arrive after both directions of game traffic have started.
+        if "[vk] pipeline prewarm done:" in line:
+            result = re.search(r"(\d+) of (\d+) listed made ahead .*?, (\d+) skipped", line)
+            if result:
+                built, listed, skipped = map(int, result.groups())
+                if built + skipped <= listed:
+                    return (f"Vulkan startup complete. {built:,} pipelines built ahead, "
+                            f"{listed - built - skipped:,} already available, {skipped:,} skipped.")
+            return "Vulkan finished warming the startup pipeline list."
         if "LAN: guest bound UDP 7777" in line and self.host:
             return "Host is listening. Start option 4 on the other PC. Stay at A Start."
         if "LAN: peer authenticated" in line:
@@ -322,7 +332,7 @@ def run_game(command, exe, env, host):
             *lines, partial = (partial + data).split(b"\n")
             now = time.monotonic()
             for line in lines:
-                if b"LAN:" in line:
+                if b"LAN:" in line or b"[vk] pipeline prewarm done:" in line:
                     message = progress.update(line.decode(errors="replace"), now)
                     if message:
                         print(message, flush=True)

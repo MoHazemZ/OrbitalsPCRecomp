@@ -2,7 +2,7 @@
 
 This branch builds on Liftoff v0.1.7.5 and **SwitchRecomp by MZ Labs**. It runs a separate copy on each PC. It does not stream a screen, forward a controller or contact Nintendo matchmaking. LAN is off on ordinary startup.
 
-**Status** — Two copies of the 1.0.5 full edition ran on one Windows PC using distinct loopback addresses and isolated saves. With one scripted controller per copy, the host moved Maki and the client moved Omura. Both copies showed each movement. After an initial stalled attempt, a desktop and laptop reached Repair the Ship over the home LAN. The laptop recorded 7,541 game datagrams sent and 5,802 received. That [two-PC test](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/67) used the earlier TCC build. Shared interactions, progression, VPN play and offline local co-op after the changes still need testing.
+**Status** — The [earlier TCC build](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/67) reached Repair the Ship on a desktop and laptop over a home LAN. The GCC performance build reached the same level in two separate processes on one Windows laptop with isolated saves and loopback addresses. The host moved Maki and the client moved Omura. Both copies showed each movement. One offline instance also reached split-screen gameplay with two scripted controllers. Two physical PCs with the new build, shared puzzles, progression and VPN play still need testing.
 
 **Split screen is expected.** [Orbitals uses it in online co-op](https://www.gaming.net/reviews/orbitals-review/). Both PCs show Maki on the left and Omura on the right during the opening gameplay. Each player controls one character.
 
@@ -39,7 +39,7 @@ This uses the upstream archive reader, pinned decoder source and translator. The
 
 Options **1**, **4** and **5** reuse the matching prepared cache automatically. The launcher checks the game build, archive indexes and translator files. It leaves the previous cache and saves alone. Explicit `NXRT_SHADER_CACHE` and `NXRT_VK_PIPELINE_SEED` settings take precedence. Remove overrides before preparing.
 
-Vulkan still needs GPU-specific pipelines. During startup, the renderer warms the pipeline list for this game build and the states previously recorded on that PC. New combinations may still take time. Keep each PC's driver cache local. Compare the same scene and settings, and check the runtime log for `pipeline prewarm done` and shader waits on each PC.
+Vulkan still needs GPU-specific pipelines. During startup, the renderer warms the pipeline list for this game build and the states previously recorded on that PC. For the first run, leave both copies at **A Start** while this finishes. The LAN console reports the number built, already available and skipped when a list is processed. New combinations may still take time. Keep each PC's driver cache local. Compare the same scene and settings, and check the runtime log for `pipeline prewarm done` and shader waits on each PC.
 
 ## Connect
 
@@ -98,7 +98,18 @@ Save each PC's `games\Orbitals\Orbitals.log` before restarting. Options 4 and 5 
 
 ### Frame rate and network delay
 
-In a 72-second sample of opening gameplay with two copies sharing one laptop, the host averaged **12.9 FPS** and the client **14.1 FPS**. Both used the TCC game module. These rates come from the difference in Vulkan present counts divided by elapsed time between captures. The test used loopback and did not measure network latency over a VPN.
+Two copies of full 1.0.5 ran on one Windows laptop with an i7-13620H, 16 GB of RAM and an RTX 5060 Laptop GPU. Each ran in a 720×405 window with the same opening split-screen area and scripted movement. The average is the change in Vulkan present count divided by elapsed time between gameplay captures. Shader waits are the accumulated translation waits reported in each runtime log through the last capture.
+
+| Build | Sample | Host FPS | Client FPS | Host / client shader waits |
+| --- | ---: | ---: | ---: | ---: |
+| Earlier TCC | 72 s | 12.94 | 14.15 | 3.4 s / 5.8 s |
+| GCC 16.2.0, `-O1`, RC1 changes and prepared shaders | 74 s | 19.68 | 22.14 | None logged |
+
+This is one sample per build on loopback. The test changed several things at once and the input timing and background load varied. It cannot isolate GCC's contribution or predict two-PC performance. Some gameplay frame intervals still exceeded 150 ms. The setup script normally uses `-O2`.
+
+Of 23,427 shaders in the local archives, 23,417 passed SPIR-V validation. Ten encountered unsupported Ampere instructions. Both processes built all 1,437 startup pipeline entries before entering the lobby and skipped zero. The first warmup took 38.5 and 39.2 seconds in parallel with startup. An offline repeat with the local driver cache took 1.3 seconds for 1,438 entries.
+
+One offline process averaged 29.18 FPS across a separate 75.67-second sample of the opening area with two scripted players, with no logged shader translation waits. Both offline players moved independently. The LAN test ran two copies on the same CPU and GPU, so these samples cannot be used to estimate network overhead.
 
 On each Windows PC, press **F10**, open **Graphics** and turn on **FPS counter**. Compare frame rates in the same area of the opening level. Have one player move and stop while the other watches. Note whether the entire picture stutters, or whether only the remote character moves late or jumps back. Save both logs and the time of the first discrepancy.
 

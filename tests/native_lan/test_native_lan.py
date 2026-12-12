@@ -28,7 +28,8 @@ class LaunchTests(unittest.TestCase):
                 "from pathlib import Path\n"
                 "Path('Orbitals.log').write_bytes(b' ' * (1024*1024-8) + "
                 "b'LAN: received 1 guest datagrams, latest 49152 -> 7777\\r\\n'"
-                "b'LAN: sent 1 guest datagrams, latest 7777 -> 49152\\r\\n')\n"
+                "b'LAN: sent 1 guest datagrams, latest 7777 -> 49152\\r\\n'"
+                "b'[vk] pipeline prewarm done: 1437 of 1443 listed made ahead (8.5 s), 1 skipped\\r\\n')\n"
                 "raise SystemExit(7)"
             )
             output = io.StringIO()
@@ -37,6 +38,7 @@ class LaunchTests(unittest.TestCase):
             self.assertEqual(code, 7)
             self.assertEqual(exe.with_suffix(".previous.log").read_text(), old)
             self.assertEqual(output.getvalue().count("Game packets exchanged"), 1)
+            self.assertIn("1,437 pipelines built ahead, 5 already available, 1 skipped", output.getvalue())
             self.assertNotIn("switched ports", output.getvalue())
 
     def test_slow_client_and_one_way_traffic(self):
