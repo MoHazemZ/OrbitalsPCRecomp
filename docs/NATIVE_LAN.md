@@ -38,6 +38,8 @@ Setup installs build tools locally. It normally links game data to the installat
 5. Close the diagnostic. Reopen the launcher. Select option 5 on the full game, then option 4 on the joining PC. Allow time for the first shader translations. Check the host log for `LAN: guest bound UDP 7777` before starting the joining copy. If it is missing, the listen server has not been demonstrated. The host menu is hidden for Friend's Pass.
 6. If the client stays black without progress, use Alt+F4 and check the logs. The tunnel can reconnect after a timeout. The game might require both players to start over. Option 1 or the original launcher starts offline without the temporary LAN settings.
 
+In the opening cutscene, hold B continuously to skip it. A brief press did not skip it in the local test.
+
 ### Command line
 
 These example addresses belong to the two players. Substitute your addresses. Use the same optional `--port` on both sides. Omit `--bind` to follow the Windows route to the peer.
