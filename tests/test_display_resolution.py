@@ -79,6 +79,7 @@ int guest_span_readable(u64 a,u64 n,u64 align){ return a%align==0 && a+n<=g_code
 int guest_span_writable(u64 a,u64 n,u64 align){ return guest_span_readable(a,n,align); }
 void logf_(int level,const char* fmt,...){}
 /* MinGW retains references from other entry points in orbitals_settings.c. */
+int swr_movie_playing(void){ return 0; }
 void svc_display_changed(void){}
 uint64_t nxrt_nvn_presents(void){ return 0; }
 u64 hle_symbol(const char* name){ (void)name; return 0; }

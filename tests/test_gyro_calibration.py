@@ -11,6 +11,15 @@ ROOT = Path(__file__).resolve().parents[1]
 CALIBRATION = "gyro_calibration.txt"
 
 
+def link_save(link, target):
+    # Match the launcher's NTFS junctions without requiring symlink privileges.
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
 class GyroCalibrationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -91,7 +100,7 @@ int main(int argc, char **argv) {
         run = self.root / f"run-{len(self.runs)}"
         data = run / "Orbitals_data"
         data.mkdir(parents=True)
-        (data / "save").symlink_to(self.saves, target_is_directory=True)
+        link_save(data / "save", self.saves)
         self.runs.append(run)
         return data
 
@@ -167,19 +176,22 @@ int main(int argc, char **argv) {
         odd.mkdir(parents=True)
         data = self.root / "odd-run" / "Orbitals_data"
         data.mkdir(parents=True)
-        (data / "save").symlink_to(odd, target_is_directory=True)
+        link_save(data / "save", odd)
         self.assertEqual(self.call(data, "store", .001, .002, .003).returncode, 2)
         self.assertEqual(self.load(data), 3)
         gone = self.root / "gone" / "save"
         gone.mkdir(parents=True)
         dangling = self.root / "dangling-run" / "Orbitals_data"
         dangling.mkdir(parents=True)
-        (dangling / "save").symlink_to(gone, target_is_directory=True)
+        link_save(dangling / "save", gone)
         gone.rmdir()
         self.assertEqual(self.call(dangling, "store", .001, .002, .003).returncode, 2)
         self.assertEqual(sorted(p.name for p in self.root.rglob(CALIBRATION + "*")), [])
         for link in (data / "save", dangling / "save"):
-            link.unlink()
+            if os.name == "nt":
+                link.rmdir()
+            else:
+                link.unlink()
 
     def test_sensor_clock_switch_restarts_still_calibration(self):
         self.assertEqual(self.call(self.session(), "clock-reset").returncode, 0)
