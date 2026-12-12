@@ -14,6 +14,7 @@
 #endif
 const char* g_runtime_version=SWR_RUNTIME_VERSION;
 #include "rt.h"
+#include "native_lan.h"
 #include "audio.h"
 #include "orbitals_buttons.h"
 #include <stdatomic.h>
@@ -651,6 +652,9 @@ int swr_main(int argc, char** argv){
   if(g_mod->init) g_mod->init(&g_rtapi);
   load_hints();
   if(loader_load()) fatal("Could not load the game executables from %sexefs/",g_datadir);
+#ifdef _WIN32
+  if (argc==2 && !strcmp(argv[1],"--check-lan")) return native_lan_check();
+#endif
   orbitals_scene_init();
   { /* npdm SystemResourceSize; newer SDKs only init their VM allocator when > 0 */
     extern u64 g_sysres_size; char q[1200]; snprintf(q,sizeof q,"%sexefs/main.npdm",g_datadir); FILE* f=fopen(q,"rb");
@@ -660,6 +664,9 @@ int swr_main(int argc, char** argv){
   for(u32 i=0;i<g_mod->nmods;i++) orbitals_buttons_install(&g_mod->mods[i]);
   gpu_init();
   { extern void hle_install(void); hle_install(); }
+#ifdef _WIN32
+  if (!native_lan_install()) fatal("Native LAN initialization failed. See the runtime log for details.");
+#endif
   { extern void orbitals_camera_install(void); orbitals_camera_install(); }
   video_init(g_mod->title? g_mod->title : g_exename);
   { extern void plat_prof_start(int); if(g_opt_prof){ plat_prof_start(0); LOG("profile: active (profile.txt every 10 s)\n"); } }
@@ -669,6 +676,9 @@ int swr_main(int argc, char** argv){
   u64 next=plat_ns(); int tick=0;
   while(!g_quit){
     video_poll(); hid_update(); vsync_tick_vt(); orbitals_scene_poll();
+#ifdef _WIN32
+    native_lan_tick();
+#endif
 #if defined(SWR_RECORD_AUDIO)
     {extern void rec_watchdog(void); rec_watchdog(); }
 #endif
@@ -696,6 +706,9 @@ int swr_main(int argc, char** argv){
     next+=16666667ull; u64 now=plat_ns(); if(next>now) plat_sleep_ns((i64)(next-now)); else if(now-next>100000000ull) next=now;
   }
   hid_rumble_stop();
+#ifdef _WIN32
+  native_lan_stop();
+#endif
   save_hints(); { extern void gpu_gl_rec_finish(void); gpu_gl_rec_finish(); } LOG("Exit.\n"); fflush(NULL);
 #if defined(_WIN32)
   TerminateProcess(GetCurrentProcess(),0);   /* don't join the guest threads */

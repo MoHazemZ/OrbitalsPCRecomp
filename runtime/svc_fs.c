@@ -13,7 +13,14 @@
 /* ============================================================ RomFS virtual */
 typedef struct { char* path; u64 off, size; int logged; } RFile;
 
-static size_t g_romdir_len;
+static char g_romdir[1200];
+/* A temporary LAN overlay can have a shorter root than the extracted RomFS. */
+static const char* romfs_log_name(const char* path){
+  size_t n=strlen(g_romdir);
+  if(n && !strncmp(path,g_romdir,n) && path[n]=='/') return path+n;
+  const char* leaf=strrchr(path,'/');
+  return leaf?leaf:path;
+}
 static RFile* rfiles; static int nrfiles;
 static u8* rmeta; static u64 rmeta_size;        /* header + tables sit at the start of the image */
 static u64 rdata_off, rtotal;
@@ -121,7 +128,7 @@ static u32 hcount(u32 n){ if(n<3) return 3; if(n<19) return n|1; u32 c=n; while(
 static int rf_cmp(const void* a, const void* b){ const RFile* x=a,*y=b; return x->off<y->off? -1 : x->off>y->off; }
 
 static void romfs_build(const char* dir){
-  add_dir("",0); dn[0].parent=0; g_romdir_len=strlen(dir);
+  add_dir("",0); dn[0].parent=0; snprintf(g_romdir,sizeof g_romdir,"%s",dir);
   scan(dir,0);
   { char o[1200]; snprintf(o,sizeof o,"%sromfs_overlay",g_datadir);
     romfs_overlay(o,NULL); }
@@ -223,7 +230,7 @@ int romfs_read(u64 off, void* dst, u64 size){
 #ifdef SWR_HAVE_VP9
     { extern void vp9_note_file(const char* path); vp9_note_file(f->path); }
 #endif
-    if(!f->logged){ f->logged=1; LOG("romfs: %s (%.1f KB)\n",f->path+g_romdir_len,(double)f->size/1024.0); }
+    if(!f->logged){ f->logged=1; LOG("romfs: %s (%.1f KB)\n",romfs_log_name(f->path),(double)f->size/1024.0); }
     movie_note(f,off,n);
     FILE* fp=rf_open(f->path);
     /* SWR_TRACE_BK2=1: reads of Bink movies, the first 300 one by one (time, offset in the file, size, host time), then
@@ -237,7 +244,7 @@ int romfs_read(u64 off, void* dst, u64 size){
       if(on<0){ const char* e=getenv("SWR_TRACE_UCAS"); on= e && sscanf(e,"%lf-%lf",&w0,&w1)==2; t0=plat_ns(); }
       if(on){ size_t pl=strlen(f->path); double ts=(plat_ns()-t0)/1e9;
         if(pl>5 && !strcmp(f->path+pl-5,".ucas") && ts>=w0 && ts<=w1)
-          LOG("ucas read %s off %#llx size %#llx\n",f->path+g_romdir_len,(unsigned long long)(off-f->off),(unsigned long long)n); } }
+          LOG("ucas read %s off %#llx size %#llx\n",romfs_log_name(f->path),(unsigned long long)(off-f->off),(unsigned long long)n); } }
     if(tr_bk2){ size_t pl=strlen(f->path);
       if(pl>4 && !strcmp(f->path+pl-4,".bk2")){
         static u32 nrd; static u64 sec_t, sec_n, sec_b, sec_ns; u64 now=plat_ns(), dt=now-t_rd;
@@ -248,7 +255,7 @@ int romfs_read(u64 off, void* dst, u64 size){
         static u64 all_t, all_n, all_b, all_ns, big_b; static const char* big; u64 now=plat_ns();
         all_n++; all_b+=n; all_ns+=now-t_rd; if(n>big_b){ big_b=n; big=f->path; }
         if(now-all_t>=250000000ull){ LOG("romfs reads, last 250 ms: %llu reads, %.1f MB, %.1f ms reading; biggest %s\n",(unsigned long long)all_n,all_b/1048576.0,all_ns/1e6,
-                                         big? big+g_romdir_len : "-"); all_t=now; all_n=all_b=all_ns=big_b=0; big=NULL; } } }
+                                         big? romfs_log_name(big) : "-"); all_t=now; all_n=all_b=all_ns=big_b=0; big=NULL; } } }
     d+=n; off+=n; size-=n;
   }
   pm_unlock(&g_romlock);

@@ -1,5 +1,9 @@
 # Liftoff — Orbitals PC Recomp
 
+**Experimental Windows fork** · [Native LAN setup and verification](docs/NATIVE_LAN.md)
+
+This branch adds an opt-in path for Unreal UDP traffic between two PCs. A game client has sent connection packets over loopback. Two-player gameplay remains unverified. Normal offline launch is unchanged.
+
 **Liftoff is a native PC port of *Orbitals* for Windows and Linux / Steam Deck, made by static recompilation.**
 Co-op space adventure, split screen, controllers, the game's own rendering — running natively on Vulkan, built on your PC from your own copy.
 

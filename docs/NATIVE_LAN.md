@@ -1,0 +1,81 @@
+# Experimental native LAN on Windows
+
+This branch builds on Liftoff v0.1.7.5 and **SwitchRecomp by MZ Labs**. It runs a separate copy on each PC. It does not stream a screen, forward a controller or contact Nintendo matchmaking. LAN is off on ordinary startup.
+
+**Status** — A 1.0.5 Friend's Pass client reached the title screen in the initial boot test. With direct travel enabled the game opened a UDP socket, resolved the configured peer, and sent connection packets to an authenticated loopback receiver. That receiver had no game server. The client remained on a black loading screen. A full-game host, a successful join, two-machine VPN traffic, gameplay and local split-screen regression testing remain unverified.
+
+## What you need
+
+- Two Windows x64 PCs with a working Vulkan installation and a copy of the game on each. Use a private LAN or a VPN network shared only with trusted players. Both sides need this branch's runtime.
+- Use the [upstream supported full-game build](../BUILDING.md) `d6efcc0a51c1c792e1a83d986077ce97` for hosting. The best first comparison uses this same build on both machines.
+- The 1.0.5 client seen during development has main build `84dc546cd0896d09582f02293c4edbce`, title ID `040004F027560000`. Its manifest and executable identify it as Global Friend's Pass. The upstream GUI rejects that build. It can run this branch's diagnostic in either role and attempt a client join. Normal invitation or session requirements may prevent joining. No entitlement checks are changed.
+- No ROM, extracted files, keys, shader captures or game DLLs belong in this repository. Each PC builds locally.
+
+## Build on each PC
+
+From a PowerShell terminal in a fresh directory on a writable NTFS drive, use the fork and your own extracted folder containing `exefs\main`, `exefs\main.npdm` and `romfs`. Change the data path below to the local directory. The optional temporary paths keep compiler output on the same drive as the repository.
+
+```powershell
+git clone --branch feature/native-lan https://github.com/MoHazemZ/OrbitalsPCRecomp.git
+Set-Location OrbitalsPCRecomp
+$env:TEMP = (New-Item -ItemType Directory -Force -Path .\build\temp).FullName
+$env:TMP = $env:TEMP
+$env:TMPDIR = $env:TEMP
+$env:DOTNET_CLI_HOME = $env:TEMP
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\release\setup-windows.ps1 -GameData 'D:\Games\Orbitals\Extracted' -RebuildRuntime -Jobs 4
+.\games\python\python.exe -B .\tests\native_lan\test_native_lan.py
+```
+
+Setup installs build tools locally. It normally links game data to the installation. Keep the extracted directory in place. The upstream [build guide](../BUILDING.md) covers other options. Rebuild the runtime even if setup found an older executable. The game code ABI stays the same. For a patch instead of a clone, check out upstream commit `511e6b4c3977db604384c25955910b91132b4df7`, run `git apply --check <patch>` and `git apply <patch>`, then use the same build steps.
+
+## Connect
+
+1. Join the same Radmin network or Tailscale network. Use each PC's IPv4 address on that network. Normal private LAN addresses work too. Each player enters the **other PC's IP**. Direct pairing avoids a dependency on broadcast discovery. No router port forwarding is needed.
+2. Allow inbound UDP 47015 from the other PC for the game executable on each machine if Windows Firewall or a VPN policy blocks it. Keep the rule specific to the peer and interface. Leave the firewall enabled.
+3. Open `tools\native_lan\Orbitals LAN.cmd` on both PCs. Press K on one PC to generate a random key. Share it privately. Use the same key on both machines for that session. The key prompt hides typing.
+4. Run option 2 on the host and option 3 on the other PC within 30 seconds. Both should report an SDK round trip. This diagnostic loads the game module and exchanges test messages via the SDK. It never starts a level.
+5. Close the diagnostic. Reopen the launcher. Select option 5 on the full game, then option 4 on the joining PC. Allow time for the first shader translations. Check the host log for `LAN: guest bound UDP 7777` before starting the joining copy. If it is missing, the listen server has not been demonstrated. The host menu is hidden for Friend's Pass.
+6. If the client stays black without progress, use Alt+F4 and check the logs. The tunnel can reconnect after a timeout. The game might require both players to start over. Option 1 or the original launcher starts offline without the temporary LAN settings.
+
+### Command line
+
+These example addresses belong to the two players. Substitute your addresses. Use the same optional `--port` on both sides. Omit `--bind` to follow the Windows route to the peer.
+
+```powershell
+.\games\python\python.exe -B .\tools\native_lan\launch.py key
+# PC A
+.\games\python\python.exe -B .\tools\native_lan\launch.py host 26.20.30.42 --bind 26.20.30.41 --check
+# PC B
+.\games\python\python.exe -B .\tools\native_lan\launch.py join 26.20.30.41 --bind 26.20.30.42 --check
+```
+
+Remove `--check` on both sides when testing the game. An existing installed build can be selected with `--exe 'D:\path\to\Orbitals.exe'`. For Tailscale use the addresses assigned to the devices in the 100.64.0.0/10 range. The outer socket alone listens on the Windows network. Port 7777 belongs to the virtual guest network.
+
+## How to tell what worked
+
+Save each PC's `games\Orbitals\Orbitals.log` before restarting because the runtime overwrites it. For extra socket call logging set `$env:SWR_LAN_TRACE = '1'` in the current terminal before launching. Keep keys and personal paths out of reports.
+
+| Observation | What it establishes |
+|---|---|
+| 43 SDK bindings installed | The runtime found all requested symbols within SDK text. |
+| Peer authenticated | Both clients share the session key and exchanged challenges. |
+| SDK datagram check passed | The diagnostic received the other side's response through guest sockets. |
+| Game run shows guest bound UDP 7777 on host | A candidate listener exists. |
+| Game run shows sent and received guest datagrams | Bytes crossed the bridge. Handshake or lobby rejection is still possible. |
+| Both PCs control distinct characters and agree on shared world changes | Evidence for the scenarios actually tested. |
+
+Test with separate local saves. On both PCs check role assignment, simultaneous movement in different directions, turning, jumping, landing on moving objects, and mutual visibility after a delay. Interact with one shared puzzle, release and reactivate it, trigger a checkpoint, respawn and change chapters. Compare both screens after each action. Disconnect one peer, confirm the other can leave, and test offline split-screen after a fresh normal launch. Record the build IDs, exact action and first divergence. Do not count seeing the same opening movie or a successful tunnel check as co-op.
+
+## Implementation and limits
+
+The original experimental ZIP sampled controller reports in the video loop. This replacement preserves its opt-in roles, peer and bind settings, shared key format and default port. It removes the controller protocol. Game datagrams travel through the socket entry points already imported by the recompiled game.
+
+- Upstream `runtime/svc_core.c` has incomplete BSD, NIFM and LDN services. This patch resolves exported SDK symbols at launch, checks the guest text bounds, then installs the Windows-only callbacks. No fixed guest addresses are used for dispatch. It implements the IPv4 UDP operations needed for this path, numeric address lookup for the two peers, local event counters, polling, selection, and NIFM address and availability. It does not implement full console networking, internet access, DNS, LDN scanning or NPLN authentication.
+- The Switch2 platform config in the examined client selects NPLN for gameplay and beacon traffic. A process-local RomFS overlay requests Unreal's IP driver, IP connection and Null online subsystem. The host requests a listen server on the original front-end map. A client URL on the command line alone did not produce packets. Putting the numeric destination in `LocalMapOptions` with an empty default map triggered a real connection attempt. The overlay is discarded after exit. No edits are made to the game's packages or original user settings.
+- The executable contains Unreal movement and correction functions, rigid-state replication and game-specific RPC names including `UpdateLobbyReadyState_Server`, `SetTriggerCount_Server`, `SetCheckpoint_Multicast`, `InitiateCheckpointLoad_Multicast` and `OnSelectedChapter_Multicast`. The design relies on the original game for ownership, movement, physics, interactions, world events, travel and progression. These symbols alone prove neither successful session creation nor replication coverage. There is no parallel state serializer or guessed write to actor memory.
+- One connected Windows UDP socket carries authenticated virtual-port datagrams. Both roles retry the initial handshake, verify HMAC-SHA256 and session nonces, reject replays with a 64-packet window, and expire a silent peer after 10 seconds. Only the configured peer can receive guest broadcasts. Use a fresh random key each time. The tunnel authenticates data and relies on the VPN for encryption. Unreal handles gameplay reliability. There is no extra replay of lost game packets. Limits include 4096-byte datagrams, 64 queued per socket, nonblocking reads and waits capped at 10 ms.
+- The next missing evidence is a full game's actual host bind, bidirectional Unreal connection, lobby readiness, session travel and replicated gameplay. If the host never listens, inspect its platform config and actual session initialization. If it listens but rejects the join, check build compatibility, session requirements and both logs before changing gameplay state.
+
+## Attribution
+
+SwitchRecomp by MZ Labs, with the original [license](../LICENSE.txt), [notice](../NOTICE.txt) and startup credit preserved. Address handling, guest socket constants, poll conventions and local range checks adapt [Adrià's mkw-recomp socket layer](https://github.com/adriadam10/mkw-recomp/blob/a9bd77294a0e316f4a2cf608fc0ad2ddd3997211/runtime/sdk/ov/ov_socket.c) under its [MIT license](LICENSE-mkw-recomp.txt). The network status and route helpers in `ov_net.c` and `ov_lanaddr.c` informed the design. Mario Kart's game protocol is not used.
