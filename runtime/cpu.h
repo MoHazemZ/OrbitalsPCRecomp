@@ -172,6 +172,20 @@ SWR_INLINE u64 subs64(CPU* c, u64 a, u64 b){
 SWR_INLINE u32 subs32(CPU* c, u32 a, u32 b){
   u32 r=a-b; c->n=r>>31; c->z=r==0; c->cf=a>=b; c->vf=((a^b)&(a^r))>>31; return r; }
 
+/* The same into local flags: a compare whose only reader is the conditional branch right after it (codegen.fused_flags) */
+typedef struct { u32 n, z, cf, vf; } SwrFlags;
+SWR_INLINE u64 adds64_f(SwrFlags* c, u64 a, u64 b, u32 cin){
+  u64 r=a+b+cin; c->n=(u32)(r>>63); c->z=r==0; c->cf= cin? r<=a : r<a; c->vf=(u32)(((~(a^b))&(a^r))>>63); return r; }
+SWR_INLINE u32 adds32_f(SwrFlags* c, u32 a, u32 b, u32 cin){
+  u32 r=a+b+cin; c->n=r>>31; c->z=r==0; c->cf= cin? r<=a : r<a; c->vf=((~(a^b))&(a^r))>>31; return r; }
+SWR_INLINE u64 subs64_f(SwrFlags* c, u64 a, u64 b){
+  u64 r=a-b; c->n=(u32)(r>>63); c->z=r==0; c->cf=a>=b; c->vf=(u32)(((a^b)&(a^r))>>63); return r; }
+SWR_INLINE u32 subs32_f(SwrFlags* c, u32 a, u32 b){
+  u32 r=a-b; c->n=r>>31; c->z=r==0; c->cf=a>=b; c->vf=((a^b)&(a^r))>>31; return r; }
+SWR_INLINE void logic64_f(SwrFlags* c, u64 r){ c->n=(u32)(r>>63); c->z=r==0; c->cf=0; c->vf=0; }
+SWR_INLINE void logic32_f(SwrFlags* c, u32 r){ c->n=r>>31; c->z=r==0; c->cf=0; c->vf=0; }
+SWR_INLINE void set_nzcv_f(SwrFlags* c, u32 f){ c->n=(f>>3)&1; c->z=(f>>2)&1; c->cf=(f>>1)&1; c->vf=f&1; }
+
 SWR_INLINE u64 sbcs64(CPU* c, u64 a, u64 b, u32 cin){ return adds64(c,a,~b,cin); }
 
 SWR_INLINE u32 sbcs32(CPU* c, u32 a, u32 b, u32 cin){ return adds32(c,a,~b,cin); }
@@ -526,6 +540,9 @@ SWR_INLINE void v_fmla32(CPU* c, unsigned d, unsigned n, unsigned m, int q, int 
 }
 
 SWR_INLINE void fcmp_(CPU* c, f64 a, f64 b){
+  if(a<b){ c->n=1; c->z=0; c->cf=0; c->vf=0; } else if(a==b){ c->n=0; c->z=1; c->cf=1; c->vf=0; }
+  else if(a>b){ c->n=0; c->z=0; c->cf=1; c->vf=0; } else { c->n=0; c->z=0; c->cf=1; c->vf=1; } }
+SWR_INLINE void fcmp__f(SwrFlags* c, f64 a, f64 b){   /* fcmp_ into local flags (codegen.fused_flags) */
   if(a<b){ c->n=1; c->z=0; c->cf=0; c->vf=0; } else if(a==b){ c->n=0; c->z=1; c->cf=1; c->vf=0; }
   else if(a>b){ c->n=0; c->z=0; c->cf=1; c->vf=0; } else { c->n=0; c->z=0; c->cf=1; c->vf=1; } }
 

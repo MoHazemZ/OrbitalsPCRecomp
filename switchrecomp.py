@@ -342,7 +342,7 @@ def write_discovered(path, key, entries):
 
 
 def generation_environment():
-    flags = [name for name in ('SWR_A64_NO_INLINE_SIMD', 'SWR_NO_BUILTIN_PATCHES') if os.environ.get(name)]
+    flags = [name for name in ('SWR_A64_NO_INLINE_SIMD', 'SWR_NO_BUILTIN_PATCHES', 'SWR_NO_HOST_ROUTINES', 'SWR_NO_FUSED_FLAGS') if os.environ.get(name)]
     return {'generation_flags': flags} if flags else {}
 
 
@@ -433,13 +433,17 @@ def compile_all(files, cc, opt, outdir, target_win, jobs, say, extra_flags=(), *
         finally:
             Path(tmp).unlink(missing_ok=True)
 
-    objs, hits = [], 0
+    # The largest files first (#62): one that starts late runs alone at the end while the other jobs sit idle. Measured on
+    # Orbitals' 1043 files, 0.4 % less wall time with 6 jobs, 1.8 % with 16, 2.8 % with 32 (file size predicts the compile time
+    # as well as a per-function estimate did). Only the order of the work changes: the objects keep the files' order for the link.
+    order = sorted(range(len(files)), key=lambda i: -os.path.getsize(files[i]))
+    objs, hits = [None] * len(files), 0
     with ThreadPoolExecutor(max_workers=jobs) as ex:
-        for n, (obj, err, reused) in enumerate(ex.map(one, files), 1):
+        for n, (i, (obj, err, reused)) in enumerate(zip(order, ex.map(lambda i: one(files[i]), order)), 1):
             if err:
                 ex.shutdown(cancel_futures=True)
                 raise SystemExit('Compilation failed:\n' + err[-4000:])
-            objs.append(obj)
+            objs[i] = obj
             hits += reused
             if n % 10 == 0 or n == len(files):
                 say('  compiled %d/%d (%.0fs, %d reused)' % (n, len(files), time.time() - t0, hits))

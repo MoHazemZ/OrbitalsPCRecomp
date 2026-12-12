@@ -8,7 +8,7 @@ codegen: analysis -> C.
   - fallback interpreter from the same a64.py templates
   - output split into chunks so they compile in parallel
 """
-import array, bisect, sys
+import array, bisect, re, sys
 from pathlib import Path
 import a64
 from a64 import lit, TABLE
@@ -31,6 +31,35 @@ DYNAMIC_CALLS = {
     ORBITALS_MAIN_BUILD_ID.hex(): (ORBITALS_RES_PARSER, 0x40c5020, 0x40c5ce0),
     ORBITALS_UPDATE_MAIN_BUILD_ID.hex(): (_HOOK['SWR_ORBITALS_ICON_PROMPT'], _HOOK['SWR_ORBITALS_ICON_LOOKUP']),
 }
+
+
+# C library routines of the SDK that the host runs itself: called at their entry, the whole routine becomes one
+# host call. Each is found by its symbol, then must match its size and the sha256 of its instructions, so any other
+# build of the routine keeps the plain translation. The guest ABI lets a callee change x3-x17 and the flags, which
+# the translated routine does and the host call doesn't. Arm's __memcpy_aarch64(_simd) handle overlap (memmove).
+# tests/a64/host_routines_diff.py checks each one against the translated routine. SWR_NO_HOST_ROUTINES=1 turns them off.
+HOST_ROUTINES = {
+    ('__memcpy_aarch64', 556, 'e38cea22ce887d16'): 'memmove',
+    ('__memcpy_aarch64_simd', 432, '944157e042e92152'): 'memmove',
+    ('memset', 220, 'f6bf62892b0232b0'): 'memset',
+}
+HOST_ROUTINE_C = {
+    'memmove': '__builtin_memmove(MP(c->x[0]),MP(c->x[1]),c->x[2]);',
+    'memset': '__builtin_memset(MP(c->x[0]),(int)(u8)c->x[1],c->x[2]);',
+}
+
+
+def host_routines(mods):
+    import hashlib, os
+    if os.environ.get('SWR_NO_HOST_ROUTINES'): return {}
+    found = {}
+    for mod in mods:
+        for name, info, shn, val, size in getattr(mod, 'symlist', ()):
+            if not shn or (info & 15) != 2 or not mod.in_text(val): continue
+            digest = hashlib.sha256(bytes(mod.image[val:val + size])).hexdigest()[:16]
+            kind = HOST_ROUTINES.get((name, size, digest))
+            if kind: found[mod.base + val] = kind
+    return found
 
 
 def dynamic_call_targets(mods):
@@ -69,6 +98,7 @@ class Program:
         self.mods = mods
         self.hints = set(hints)
         self.dyn_calls = dynamic_call_targets(mods)
+        self.host_routines = host_routines(mods)
         self._lastm = None
         for m in mods:
             m._t0 = m.base + m.text[0]; m._t1 = m._t0 + m.text[1]
@@ -269,6 +299,106 @@ def fix_undef(code, pc, w):
     return code.replace('UNDEF()', 'c->rt->undef(c,%s,%s)' % (lit(pc), lit(w)))
 
 
+# Flags in local variables: from a compare (SUBS / ADDS / ANDS and their aliases CMP / CMN / TST, FCMP, MSR NZCV) on, the
+# straight-line instructions after it keep the flags in SwrFlags on the stack (registers, once compiled) instead of
+# c->n / z / cf / vf, and store them back only where control leaves while they may still be read.
+# "Can read" is decided on the C of each instruction: one naming a flag, or handing the CPU to any helper but the flag setters
+# and the neutral helpers below, reads them; so do calls, returns, indirect branches and anything outside the function. Only
+# when every path from an exit meets a flag setter first, within FLAG_SCAN instructions, are the flags dead there.
+# SWR_NO_FUSED_FLAGS=1 turns it off.
+_FLAG_FIELDS = ('c->n', 'c->z', 'c->cf', 'c->vf')
+_FLAG_SETTER = re.compile(r'\b(subs64|subs32|adds64|adds32|logic64|logic32|fcmp_|set_nzcv)\(c,')
+_FLAG_NEUTRAL = re.compile(r'\b(v_fmla32|v_qdmulh16)\(c,')   # runtime/cpu.h helpers that take the CPU but never touch n/z/cf/vf
+_CPU_ARG = re.compile(r'[(,]\s*c\s*[,)]')
+FLAG_SCAN = 64
+
+
+def flag_use(code):
+    """'set' (sets all four flags, reads none), 'none' (leaves them alone) or 'read' (may read them)"""
+    if any(name in code for name in _FLAG_FIELDS): return 'read'
+    setters = _FLAG_SETTER.findall(code)
+    if _CPU_ARG.search(_FLAG_SETTER.sub('', _FLAG_NEUTRAL.sub('', code))) or len(setters) > 1: return 'read'
+    return 'set' if setters else 'none'
+
+
+def flags_dead(prog, start, sset):
+    """whether the flags at start are written before anything could read them, on every path"""
+    todo = [start]; seen = set()
+    while todo:
+        a = todo.pop()
+        if a in seen: continue
+        seen.add(a)
+        if len(seen) > FLAG_SCAN or a not in sset: return False
+        w, r = prog.decode(a)
+        if w is None or r is None: return False
+        if isinstance(r, str):
+            use = flag_use(r)
+            if use == 'read': return False
+            if use == 'none': todo.append(a + 4)
+            continue
+        if r[0] == 'b': todo.append(r[1])
+        elif r[0] == 'bc':
+            if any(name in r[1] for name in _FLAG_FIELDS): return False
+            todo.append(r[2])
+            if r[1] != '1': todo.append(a + 4)
+        else: return False   # calls, returns, indirect branches, supervisor calls, breakpoints
+    return True
+
+
+FLAG_REGION = 16
+_FLAG_STORE = 'c->n=f_.n; c->z=f_.z; c->cf=f_.cf; c->vf=f_.vf;'
+
+
+def local_flags(code):
+    """the C of one instruction with the flags in f_: setters write it (subs32_f, fcmp_f, ...), names read it"""
+    code = _FLAG_SETTER.sub(lambda m: m.group(1) + '_f(&f_,', code)
+    for name in ('n', 'z', 'cf', 'vf'):
+        code = re.sub(r'c->%s\b' % name, 'f_.' + name, code)
+    return code
+
+
+def fused_flags(prog, s, i, L, sset):
+    """(C, instructions taken) for the setter at s[i] and what follows it in straight line, with no label between them, with
+    the flags in f_ throughout: readers (CSEL, CCMP, B.cond, ...) read it, later setters write it. Where control leaves (a
+    conditional branch's target, the instruction after the last one taken) f_ goes back to c->n/z/cf/vf unless the flags are
+    dead there, so c holds the same flags as the plain translation wherever they can be read. Taken only when at least one
+    exit drops that store; None otherwise"""
+    if _FUSE_OFF or i + 1 >= len(s): return None
+    w, r = prog.decode(s[i])
+    if not isinstance(r, str) or flag_use(r) != 'set': return None
+    parts = [local_flags(r)]
+    last = None   # index in s of the last instruction that touches the flags, parts up to it, dead exits up to it
+    dead = 0
+    j = i + 1
+    while j < len(s) and j - i <= FLAG_REGION and s[j] == s[j - 1] + 4 and s[j] not in L:
+        w, r = prog.decode(s[j])
+        if w is None or r is None: break
+        if isinstance(r, str):
+            if 'UNDEF' in r: break
+            code = local_flags(r)
+            if _CPU_ARG.search(_FLAG_NEUTRAL.sub('', code)): break   # a helper that may see the flags in c
+            parts.append(code)
+            if code == r: j += 1; continue   # leaves the flags alone
+        elif r[0] == 'bc' and r[1] != '1' and r[2] in sset and not _CPU_ARG.search(r[1]):
+            if flags_dead(prog, r[2], sset):
+                parts.append('if(%s) goto L_%X;' % (local_flags(r[1]), r[2])); dead += 1
+            else:
+                parts.append('if(%s){ %s goto L_%X; }' % (local_flags(r[1]), _FLAG_STORE, r[2]))
+        else: break
+        last = (j, len(parts), dead); j += 1
+    if last is None: return None
+    j, n, dead = last
+    if s[j] + 4 not in sset: return None
+    parts = parts[:n]
+    if flags_dead(prog, s[j] + 4, sset): dead += 1
+    else: parts.append(_FLAG_STORE)
+    if not dead: return None
+    return ' { SwrFlags f_; %s }' % ' '.join(parts), j - i + 1
+
+
+_FUSE_OFF = bool(__import__('os').environ.get('SWR_NO_FUSED_FLAGS'))
+
+
 def emit_function(prog, f, funcs):
     s = f.addrs; sset = set(s)
     L = f.leaders
@@ -278,6 +408,9 @@ def emit_function(prog, f, funcs):
         out.append(' if(UNLIKELY(e!=%s)){ c->pc=e; goto D_; }' % lit(f.start))
     else:
         out.append(' if(UNLIKELY(e!=%s)){ CALLDYN(e); return; }' % lit(f.start))
+    host = getattr(prog, 'host_routines', {}).get(f.start)
+    if host:
+        out.append(' %s c->pc=c->x[30]; return;' % HOST_ROUTINE_C[host])
     if s and s[0] != f.start:
         out.append(' goto L_%X;' % f.start)
 
@@ -291,8 +424,13 @@ def emit_function(prog, f, funcs):
         if t in funcs and t not in dyn: return '%s(c,%s);' % (funcs[t].name, lit(t))
         return 'CALLDYN(%s);' % lit(t)
 
+    skip = 0
     for i, x in enumerate(s):
+        if i < skip: continue
         if x in L: out.append('L_%X:' % x)
+        fused = fused_flags(prog, s, i, L, sset)
+        if fused:   # its instructions are contiguous and the one after them follows in s (flags_dead found it there)
+            out.append(fused[0]); skip = i + fused[1]; continue
         w, r = prog.decode(x)
         nxt = x + 4
         if w is None or r is None:

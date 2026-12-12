@@ -159,8 +159,49 @@ def fam_misc3():
     return 0x5E000400 | (imm5 << 16) | (r5() << 5) | r5()
 
 
+def fam_sc2misc():
+    # scalar FP two-register misc (a64.fast_simd_scalar): FCVT* to integer, SCVTF / UCVTF, FRECPE / FRSQRTE
+    U, hi, op = random.choice([(0, 0, 0x1A), (0, 1, 0x1A), (0, 0, 0x1B), (0, 1, 0x1B), (0, 0, 0x1C), (1, 0, 0x1A), (1, 1, 0x1A), (1, 0, 0x1B),
+                               (1, 1, 0x1B), (1, 0, 0x1C), (0, 0, 0x1D), (1, 0, 0x1D), (0, 1, 0x1D), (1, 1, 0x1D)])
+    size = (hi << 1) | random.randrange(2)
+    return (U << 29) | 0x5E200800 | (size << 22) | (op << 12) | (r5() << 5) | r5()
+
+
+def fam_sc3same():
+    # scalar FP three same: FABD, FMULX, FRECPS, FRSQRTS, FCMEQ / FCMGE / FCMGT
+    U, hi, op = random.choice([(1, 1, 0x1A), (0, 0, 0x1B), (0, 0, 0x1F), (0, 1, 0x1F), (0, 0, 0x1C), (1, 0, 0x1C), (1, 1, 0x1C)])
+    size = (hi << 1) | random.randrange(2)
+    return (U << 29) | 0x5E200400 | (size << 22) | (r5() << 16) | (op << 11) | (r5() << 5) | r5()
+
+
+def fam_faddp():
+    if random.randrange(2):   # scalar
+        return 0x7E30D800 | (random.randrange(2) << 22) | (r5() << 5) | r5()
+    Q = random.randrange(2); sz = random.randrange(2) if Q else 0
+    return (Q << 30) | 0x2E20D400 | (sz << 22) | (r5() << 16) | (r5() << 5) | r5()
+
+
+def fam_misc4():
+    # CMGT / CMGE / CMEQ / CMLE / CMLT #0 (vector, scalar), CNT, FRINT{N,P,M,Z,A} and FSQRT (vector), ADDP (scalar)
+    k = random.randrange(5)
+    Q = random.randrange(2)
+    if k == 0:
+        U, op = random.choice([(0, 8), (1, 8), (0, 9), (1, 9), (0, 10)])
+        if random.randrange(3): return (Q << 30) | (U << 29) | 0x0E200800 | (random.randrange(4) << 22) | (op << 12) | (r5() << 5) | r5()
+        return (U << 29) | 0x5E200800 | (3 << 22) | (op << 12) | (r5() << 5) | r5()
+    if k == 1: return (Q << 30) | 0x0E205800 | (r5() << 5) | r5()
+    if k == 2:
+        U, hi, op = random.choice([(0, 0, 0x18), (0, 1, 0x18), (0, 0, 0x19), (0, 1, 0x19), (1, 0, 0x18), (1, 1, 0x1F)])
+        sz = random.randrange(2) if Q else 0
+        return (Q << 30) | (U << 29) | 0x0E200800 | (((hi << 1) | sz) << 22) | (op << 12) | (r5() << 5) | r5()
+    if k == 3: return 0x5EF1B800 | (r5() << 5) | r5()
+    # scalar FMUL / FMLA / FMLS by element
+    op = random.choice([1, 5, 9]); sz = random.randrange(2); L = 0 if sz else random.randrange(2)
+    return 0x5F000000 | ((2 | sz) << 22) | (L << 21) | (random.randrange(2) << 20) | (random.randrange(16) << 16) | (op << 12) | (random.randrange(2) << 11) | (r5() << 5) | r5()
+
+
 FZ = len(sys.argv) > 4 and sys.argv[4] == 'fz'   # flush to zero, as the game sets FPCR.FZ in gameplay (MXCSR FTZ+DAZ)
-fams = [fam_perm, fam_ext, fam_2misc, fam_3same, fam_ld1, fam_shimm, fam_3diff, fam_narrow, fam_3int, fam_f3same, fam_felem, fam_ld1lane, fam_movi, fam_ielem, fam_addlp, fam_bsel, fam_misc3, fam_f2misc]
+fams = [fam_perm, fam_ext, fam_2misc, fam_3same, fam_ld1, fam_shimm, fam_3diff, fam_narrow, fam_3int, fam_f3same, fam_felem, fam_ld1lane, fam_movi, fam_ielem, fam_addlp, fam_bsel, fam_misc3, fam_f2misc, fam_sc2misc, fam_sc3same, fam_faddp, fam_misc4]
 cases = []
 # Cover both widths and both signs of the packed float accumulate, including accumulator/source aliasing.
 for q in range(2):

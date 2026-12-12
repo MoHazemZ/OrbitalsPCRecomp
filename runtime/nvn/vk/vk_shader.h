@@ -17,6 +17,7 @@ enum { VKS_CT_FLOAT = 0, VKS_CT_UINT, VKS_CT_INT };
 typedef struct {
     uint32_t binding, count; VkDescriptorType type;
     uint8_t kind, samp_kind, rw, bank;
+    uint8_t dyn;               // a uniform buffer whose offset is given when the set is bound (vk_replay.c's set cache)
     int16_t reg, samp_reg;     // NVN slot (uniform / storage / texture / image), sampler slot or ID
     uint16_t c0_off;           // storage buffers: the c0 byte of their address (nxs_refl.py c0_offset)
     uint16_t ubo_off, samp_off; // bindless handle offsets in the game's uniform buffers
@@ -47,6 +48,7 @@ typedef struct vks_shader {
     uint8_t dual, alpha; uint32_t fs_flags;                          // a fragment variant: output 1 is Location 0 Index 1; the alpha test reads its push constants; what made it
     uint32_t vin_mask; uint8_t vin_ct[32];                  // a vertex input variant: what made it (the pipeline manifest names variants by these)
     uint8_t ds_reuse;                                       // vk_replay.c set_reusable: 0 not looked at yet, 1 its set may serve the next draw, 2 never
+    uint8_t ndyn;                                           // how many bindings have dyn
     uint8_t tbuf_rd_nofmt;                                  // how many texel buffer bindings it reads without a declared format (vksh_typed_variant)
     uint64_t typed_key;                                     // a typed variant: the formats that made it (0 for the others)
 } vks_shader;

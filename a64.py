@@ -1336,6 +1336,23 @@ def fast_simd(g):
                 base = (i // per) * per
                 s += 'r.%s[%d]=a.%s[%d]; ' % (T, i, T, base + per - 1 - (i - base))
             return s + 'c->v[%d]=r; }' % rd
+        if op in (0x08, 0x09, 0x0A): return simd_int_cmz(w, Q, U, size, op, rn, rd, False)
+        if op == 0x05 and not U and size == 0:   # CNT: bits set in each byte
+            s = '{ V128 a=c->v[%d], r; r.d[1]=0; ' % rn
+            for i in range(16 if Q else 8): s += 'r.b[%d]=(u8)__builtin_popcount(a.b[%d]); ' % (i, i)
+            return s + 'c->v[%d]=r; }' % rd
+        if size >= 2 or op in (0x18, 0x19):
+            sz = size & 1; hi = size >> 1; k = (U << 6) | (hi << 5) | op
+            rmode = {0x18: 0, 0x38: 1, 0x19: 2, 0x39: 3, 0x58: 4}.get(k)   # FRINTN FRINTP FRINTM FRINTZ FRINTA (X and I read FPCR: left out)
+            if (rmode is not None or k == 0x7F) and not (sz and not Q):
+                lanes = 2 if sz else (4 if Q else 2); T = 'df' if sz else 'f'
+                s = '{ V128 a=c->v[%d], r; ' % rn
+                for i in range(lanes):
+                    if k == 0x7F: e = ('fp_sqrt64(a.df[%d])' if sz else 'fp_sqrt32(a.f[%d])') % i     # FSQRT
+                    else: e = ('fp_round(a.df[%d],%d)' if sz else 'fp_round32(a.f[%d],%d)') % (i, rmode)
+                    s += 'r.%s[%d]=%s; ' % (T, i, e)
+                if not Q: s += 'r.d[1]=0; '
+                return s + 'c->v[%d]=r; }' % rd
         f = fp_2misc(w, Q, U, size, op, rn, rd)
         if f: return f
         return None
@@ -1370,6 +1387,14 @@ def fast_simd(g):
             sz = size & 1; hi = size >> 1
             if sz and not Q: return None
             lanes = 2 if sz else (4 if Q else 2); T = 'df' if sz else 'f'
+            if U == 1 and hi == 0 and op == 0x1A:   # FADDP (vector): pairs of a, then pairs of b, through swr_simd's own lane function
+                W = '64' if sz else '32'; h = lanes // 2
+                s = '{ V128 a=c->v[%d], b=c->v[%d], r; ' % (rn, rm)
+                for i in range(lanes):
+                    src = 'a' if i < h else 'b'; k = (i if i < h else i - h) * 2
+                    s += 'r.%s[%d]=swr_fop2_%s(0,%s.%s[%d],%s.%s[%d]); ' % (T, i, W, src, T, k, src, T, k + 1)
+                if not Q: s += 'r.d[1]=0; '
+                return s + 'c->v[%d]=r; }' % rd
             fe = None; acc = None
             if U == 0 and hi == 0 and op == 0x1A: fe = 'a.%s[%%d]+b.%s[%%d]'
             elif U == 0 and hi == 1 and op == 0x1A: fe = 'a.%s[%%d]-b.%s[%%d]'
@@ -1470,9 +1495,74 @@ def _(g):
     return simd_fallback(g)
 
 
+def fast_simd_scalar(g):
+    """scalar AdvSIMD floating point, as swr_simd does it (simd_2misc / simd_3same with scalar set, its scalar pairwise case): the register
+    cleared, lane 0 written with the same lane functions the vector templates use. SCVTF / UCVTF, FRECPE / FRSQRTE, FCVT{N,M,A,P,Z}{S,U},
+    FABD / FMULX / FRECPS / FRSQRTS, FCMEQ / FCMGE / FCMGT (register), FADDP (pair). They were most of the game's swr_simd calls
+    (Unreal's scalar maths: int to float conversions, reciprocal square root steps); checked by tests/a64/simd_inline_diff.py"""
+    w = g.w
+    U = (w >> 29) & 1; size = (w >> 22) & 3; sz = size & 1; hi = size >> 1
+    rd, rn, rm = w & 31, (w >> 5) & 31, (w >> 16) & 31
+    T = 'df' if sz else 'f'; I = 'd' if sz else 's'; W = '64' if sz else '32'
+    head = '{ V128 a=c->v[%d], r; r.d[0]=0; r.d[1]=0; ' % rn
+    tail = ' c->v[%d]=r; }' % rd
+    if (w & 0xDF3E0C00) == 0x5E200800:                   # two-register misc, scalar
+        op = (w >> 12) & 31
+        if op in (0x08, 0x09, 0x0A): return simd_int_cmz(w, 0, U, size, op, rn, rd, True)
+        if op < 0x1A: return None
+        k = (U << 6) | (hi << 5) | op
+        if k in (0x1A, 0x3A, 0x1B, 0x3B, 0x1C, 0x5A, 0x7A, 0x5B, 0x7B, 0x5C):
+            rmode = 4 if op == 0x1C else ((1 if hi else 0) if op == 0x1A else (3 if hi else 2))
+            e = 'r.%s[0]=swr_fcvt_%s(a.%s[0],%d,%d);' % (I, W, T, rmode, U)
+        elif k == 0x1D: e = 'r.df[0]=(f64)(i64)a.d[0];' if sz else 'r.f[0]=(f32)(i32)a.s[0];'      # SCVTF
+        elif k == 0x5D: e = 'r.df[0]=(f64)a.d[0];' if sz else 'r.f[0]=(f32)a.s[0];'                # UCVTF
+        elif k == 0x3D: e = 'r.df[0]=fp_recpe64(a.df[0]);' if sz else 'r.f[0]=swr_frecpe_32(a.f[0]);'
+        elif k == 0x7D: e = 'r.df[0]=fp_rsqrte64(a.df[0]);' if sz else 'r.f[0]=swr_frsqrte_32(a.f[0]);'
+        else: return None
+        return head + e + tail
+    if (w & 0xDF200400) == 0x5E200400:                   # three same, scalar
+        op = (w >> 11) & 31
+        if op == 0x1C:                                   # FCMEQ / FCMGE / FCMGT (register): IEEE compares, NaN gives 0
+            cmpop = {(0, 0): '==', (1, 0): '>=', (1, 1): '>'}.get((U, hi))
+            if cmpop is None: return None
+            ones = '~0ull' if sz else '0xFFFFFFFFu'
+            return '{ V128 a=c->v[%d], b=c->v[%d], r; r.d[0]=0; r.d[1]=0; r.%s[0]=(a.%s[0]%sb.%s[0])? %s : 0;%s' % (
+                rn, rm, I, T, cmpop, T, ones, tail)
+        sel = {(1, 1, 0x1A): 8, (0, 0, 0x1B): 9, (0, 0, 0x1F): 10, (0, 1, 0x1F): 11}.get((U, hi, op))
+        if sel is None: return None
+        return '{ V128 a=c->v[%d], b=c->v[%d], r; r.d[0]=0; r.d[1]=0; r.%s[0]=swr_fop2_%s(%d,a.%s[0],b.%s[0]);%s' % (
+            rn, rm, T, W, sel, T, T, tail)
+    if (w & 0xDF3E0C00) == 0x5E300800 and U and ((w >> 12) & 31) == 0x0D and not hi:   # FADDP (scalar): a plain add, as swr_simd's
+        if sz: return head + 'r.df[0]=a.df[0]+a.df[1];' + tail
+        return head + 'r.f[0]=(f32)((f64)a.f[0]+(f64)a.f[1]);' + tail
+    if (w & 0xFFFFFC00) == 0x5EF1B800:                   # ADDP (scalar, 64 bit lanes)
+        return head + 'r.d[0]=a.d[0]+a.d[1];' + tail
+    if (w & 0xDF000400) == 0x5F000000:                   # FMUL / FMLA / FMLS (scalar, by element): fast_simd's template
+        return fast_simd(g)
+    return None
+
+
+def simd_int_cmz(w, Q, U, size, op, rn, rd, scalar):
+    """CMGT / CMGE / CMEQ / CMLE / CMLT against zero (two-register misc), vector or scalar (64 bit only), as simd_2misc"""
+    k = (U << 5) | op
+    cmp = {0x08: '>', 0x28: '>=', 0x09: '==', 0x29: '<=', 0x0A: '<'}.get(k)
+    if cmp is None: return None
+    if scalar:
+        if size != 3: return None
+        return '{ i64 s_=(i64)c->v[%d].d[0]; c->v[%d].d[0]=(s_%s0)? ~0ull : 0; c->v[%d].d[1]=0; }' % (rn, rd, cmp, rd)
+    if size == 3 and not Q: return None
+    eb = 8 << size; n = (128 if Q else 64) // eb
+    s = '{ V128 a=c->v[%d], r; r.d[1]=0; ' % rn
+    for i in range(n): s += 'r.%s[%d]=(a.%s[%d]%s0)? (%s)~0ull : 0; ' % (_UT[eb], i, _ST[eb], i, cmp, _UC[eb])
+    return s + 'c->v[%d]=r; }' % rd
+
+
 @ins('SIMD_DP2', '0 1 x 1 111 x xxxxxxxxxxxxxxxxxxxxxxxx')
 def _(g):
     w = g.w
+    if g.static and _NO_INLINE_SIMD not in ('1', 'float'):
+        f = fast_simd_scalar(g)
+        if f: return f
     # DUP (element, scalar) = MOV Bd/Hd/Sd/Dd, Vn.T[i]: the element zero-extended into rd
     if g.static and _NO_INLINE_SIMD != '1' and (w & 0xFFE0FC00) == 0x5E000400 and (w >> 16) & 15:
         imm5 = (w >> 16) & 31; size = 0

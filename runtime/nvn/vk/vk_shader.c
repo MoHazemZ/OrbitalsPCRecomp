@@ -1245,6 +1245,27 @@ vks_shader *vksh_make(const char *key, const uint8_t *spv, size_t spv_size, cons
             if (b->rd_nofmt && b->type == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER && b->count == 1) s->tbuf_rd_nofmt++; }
         lb[i] = (VkDescriptorSetLayoutBinding){b->binding, b->type, b->count, (VkShaderStageFlags)vksh_stage_bit(s), NULL};
     }
+    // Vertex and pixel shaders whose set only holds buffers read, and sampled images, take their per-draw uniform buffers (the game's and the driver
+    // segments) as dynamic offsets: one set then serves every draw that differs in nothing else (vk_replay.c; NXRT_VK_SET_CACHE=0 turns it off).
+    // Each of the two stages gets half of the device's dynamic uniform buffers, so any pair of them fits a pipeline layout
+    if ((s->stage == VKS_VS || s->stage == VKS_FS) && vkc_int("set_cache", 1) && !(vkc_int("push_desc", 0) & 3)) {
+        int plain = 1, n = 0;
+        for (int i = 0; i < s->nb; i++) {
+            const vks_bind *b = &s->b[i];
+            if (b->rw || b->count != 1 || b->kind == VKB_UNKNOWN ||
+                (b->type != VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && b->type != VK_DESCRIPTOR_TYPE_STORAGE_BUFFER &&
+                 b->type != VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER && b->type != VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE)) plain = 0;
+            if (b->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && (b->kind == VKB_CBUF || b->kind == VKB_DRV)) n++;
+        }
+        uint32_t room = g_vk.props.limits.maxDescriptorSetUniformBuffersDynamic / 2;
+        if (plain && n && n <= 16 && (uint32_t)n <= room)
+            for (int i = 0; i < s->nb; i++) {
+                vks_bind *b = &s->b[i];
+                if (b->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && (b->kind == VKB_CBUF || b->kind == VKB_DRV)) {
+                    b->dyn = 1; s->ndyn++; lb[i].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+                }
+            }
+    }
     // interface
     const vj *in = vj_get(j, "inputs");
     for (int i = 0; in && i < in->n && s->stage == VKS_VS && s->nin < 32; i++) {

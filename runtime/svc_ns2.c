@@ -116,11 +116,13 @@ static void sc_refresh(void){
 static struct { KEvent* ev; u32 id, val; int armed; } g_sps[64];
 static KEvent* sps_ev(u32 s){ s&=63; if(!g_sps[s].ev){ g_sps[s].ev=kevent_new("syncpoint slot",0); kobj_ref(&g_sps[s].ev->o); } return g_sps[s].ev; }
 static void sps_poll(void){ for(int i=0;i<64;i++) if(g_sps[i].armed && (i32)(syncpt_read(g_sps[i].id)-g_sps[i].val)>=0){ g_sps[i].armed=0; kevent_signal(sps_ev(i)); } }
-/* vi2 31/32 events: the display's vsync, every 16.7 ms (the main thread waits on 32 before its first frame) */
+/* vi2 31/32 events: the display's vsync, every 16.7 ms (the main thread waits on 32 before its first frame). With fps_unlocked
+   (SWR_DISPLAY_UNLOCKED=1) every millisecond, as main.c does for vi's vsync: a game thread waits on it once a frame, which held the
+   unlocked benchmark to 60 FPS */
 static KEvent* g_vsync[2];
-static void sc_thread(void* a){ (void)a; u64 next=plat_ns()+16666667;
+static void sc_thread(void* a){ (void)a; const char* ul=getenv("SWR_DISPLAY_UNLOCKED"); u64 period= ul && *ul=='1'? 1000000 : 16666667, next=plat_ns()+period;
   for(;;){ plat_sleep_ns(1000000); ns2_lock(); sc_refresh(); sps_poll();
-    if(plat_ns()>=next){ next+=16666667; if(plat_ns()>next) next=plat_ns()+16666667; for(int i=0;i<2;i++) if(g_vsync[i]) kevent_signal(g_vsync[i]); }
+    if(plat_ns()>=next){ next+=period; if(plat_ns()>next) next=plat_ns()+period; for(int i=0;i<2;i++) if(g_vsync[i]) kevent_signal(g_vsync[i]); }
     ns2_unlock(); } }
 
 static int sync_disp(SvcObj* o, IpcCtx* c){   /* ISyncpointSupervisor */

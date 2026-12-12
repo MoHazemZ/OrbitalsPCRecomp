@@ -17,9 +17,8 @@ FAST = "Quick update"
 RECOMPILE = "Recompilation required (estimated 20–60 minutes; up to 90 on Steam Deck)"
 READY = "Already built"
 # Why a recompilation is needed when the kit's game-code contract changed (module_build.runtime_contract). Keep it to the latest change.
-CONTRACT_CHANGE = ("This version corrects how the game's multiply-add math is rounded: the console rounds a fused multiply-add "
-                   "once and a separate multiply and add twice, and the previous game code sometimes did the other. The game code "
-                   "has to be compiled again, once.")
+CONTRACT_CHANGE = ("This version makes the recompiled game code faster (math and condition flags handled inline, memory copies "
+                   "as host calls). The game code has to be compiled again, once.")
 KEPT = "Saves, settings and shader caches are kept, and the current game code stays until the new one passes its checks."
 
 

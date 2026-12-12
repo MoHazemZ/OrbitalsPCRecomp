@@ -107,7 +107,7 @@ static VkDescriptorPool dpool_take(void) {
     if (p) { vkResetDescriptorPool(g_vk.dev, p->pool, 0); }
     else {
         p = calloc(1, sizeof *p);
-        VkDescriptorPoolSize ps[] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 16384}, {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 8192}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2048},
+        VkDescriptorPoolSize ps[] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 16384}, {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 8192}, {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 8192}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2048},
                                      {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1024}, {VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 1024}, {VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, 512},
                                      {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1024}, {VK_DESCRIPTOR_TYPE_SAMPLER, 1024}};
         VkDescriptorPoolCreateInfo ci = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, NULL, 0, 2048, sizeof ps / sizeof *ps, ps};
@@ -1142,7 +1142,14 @@ static VkDescriptorBufferInfo ubo_info(const p_bind_buf *u) {
 // shader writes (each use notes a write-back), bindings decoded from guest memory, and anything unknown
 static uint64_t g_bver[6];
 static uint64_t g_n_set_reused;
-static struct { const vks_shader *sh; const void *rs; uint64_t ver, seq; LONG regen; uint32_t pgen, binst; VkDescriptorSet ds; } g_lset[6];
+static struct { const vks_shader *sh; const void *rs; uint64_t ver, seq; LONG regen; uint32_t pgen, binst; VkDescriptorSet ds; uint32_t off[16]; } g_lset[6];
+// The offsets of the set write_set last returned for a stage, in binding order (a shader with dynamic uniform buffers)
+static uint32_t g_dyn_off[6][16];
+// Sets made in this recording, by what is written into them: another draw that would write the same reuses the set and only moves the offsets
+enum { SC_N = 4096 };
+static struct { uint64_t key, seq; uint32_t sub; VkDescriptorSet ds; } g_sc[SC_N];
+static uint64_t g_n_set_cached;
+static inline uint64_t sc_mix(uint64_t h, uint64_t v) { h = (h ^ v) * 0x9E3779B97F4A7C15ull; return h ^ h >> 29; }
 static int set_reusable(const vks_shader *sh) {
     if (!sh->ds_reuse) {
         int ok = 1;
@@ -1191,7 +1198,7 @@ extern volatile LONG g_vkt_reg_gen;
 static uint32_t ubo_handle_word(int st, int reg, uint16_t offset);
 static int g_ss_on = -1; static uint64_t g_ss_sets, g_ss_hit_exact, g_ss_hit_dyn;
 enum { SS_BITS = 15 };
-static uint64_t g_ss_tab[2][2][1u << SS_BITS]; static uint64_t g_ss_frame_seen = ~0ull;
+static uint64_t g_ss_tab[2][3][1u << SS_BITS]; static uint64_t g_ss_frame_seen = ~0ull; static uint64_t g_ss_hit_sub;
 static int ss_seen(int kind, uint64_t k) {   // in this frame's or the previous frame's table; inserted into this frame's
     if (!k) k = 1; uint32_t m = (1u << SS_BITS) - 1, h = (uint32_t)(k * 0x9E3779B97F4A7C15ull >> 40) & m; int hit = 0;
     for (uint32_t i = 0, j = h; i < 64; i++, j = (j + 1) & m) { uint64_t v = g_ss_tab[1][kind][j]; if (!v) break; if (v == k) { hit = 1; break; } }
@@ -1218,6 +1225,7 @@ static void set_stats(const vks_shader *sh, int st) {
         else if (b->samp_kind == VKB_SAMP_SLOT && b->samp_reg >= 0 && b->samp_reg < 128) { e = ss_mix(e, S->samp[st][b->samp_reg]); d = ss_mix(d, S->samp[st][b->samp_reg]); }
         he = ss_mix(he, e); hd = ss_mix(hd, d); }
     g_ss_sets++; g_ss_hit_exact += (uint64_t)ss_seen(0, he); g_ss_hit_dyn += (uint64_t)ss_seen(1, hd);
+    g_ss_hit_sub += (uint64_t)ss_seen(2, ss_mix(hd, vks_take_seq()));   // the same, seen earlier in this very submission
 }
 static VkDescriptorSet write_set(const vks_shader *sh, int st, int *swrites) {
     if (g_ss_on < 0) g_ss_on = vkc_int("setstats", 0);
@@ -1228,9 +1236,10 @@ static VkDescriptorSet write_set(const vks_shader *sh, int st, int *swrites) {
     if (sh->push) { VkDescriptorSet r = write_set_(sh, st, swrites); PH1(PH_WSET); return r; }   // a push set is written into the command buffer each draw
     if (on && st >= 0 && st < 6 && g_vk.has.checkpoints < 2 && !g_dl_on && set_reusable(sh)) {
         if (g_lset[st].ds && g_lset[st].sh == sh && g_lset[st].rs == S && g_lset[st].ver == g_bver[st] && g_lset[st].seq == seq && g_lset[st].regen == regen && g_lset[st].pgen == pgen && g_lset[st].binst == binst) {
-            g_n_set_reused++; PH1(PH_WSET); return g_lset[st].ds; }
+            g_n_set_reused++; if (sh->ndyn) memcpy(g_dyn_off[st], g_lset[st].off, sizeof g_lset[st].off); PH1(PH_WSET); return g_lset[st].ds; }
         VkDescriptorSet r = write_set_(sh, st, swrites);
         g_lset[st].sh = sh; g_lset[st].rs = S; g_lset[st].ver = g_bver[st]; g_lset[st].seq = seq; g_lset[st].regen = regen; g_lset[st].pgen = pgen; g_lset[st].binst = binst; g_lset[st].ds = r;
+        if (sh->ndyn) memcpy(g_lset[st].off, g_dyn_off[st], sizeof g_lset[st].off);
         PH1(PH_WSET); return r;
     }
     VkDescriptorSet r = write_set_(sh, st, swrites); PH1(PH_WSET); return r;
@@ -1245,16 +1254,33 @@ static uint32_t ubo_handle_word(int st, int reg, uint16_t offset) {
     return word;
 }
 static VkDescriptorSet write_set_(const vks_shader *sh, int st, int *swrites) {
-    PH0(); VkDescriptorSet ds = sh->push ? PUSHED : dset_alloc(sh->dsl); PH1(PH_WS_ALLOC);
-    if (!ds) return VK_NULL_HANDLE;
+    VkDescriptorSet ds = sh->push ? PUSHED : VK_NULL_HANDLE;
+    // With dynamic offsets: the buffers first (their memory is brought up to date at every draw), then, only if no set made so far holds the same
+    // things, the textures. The texture and sampler handles stand for the views, which the memo already keeps for the whole submission
+    int cached = sh->ndyn && st >= 0 && st < 6 && g_vk.has.checkpoints < 2 && !g_dl_on && sh->nb <= MAXB;
+    uint64_t key = 0, seq = 0; int ndyn = 0; uint32_t dyn_binding[16], dyn_offset[16];
+    if (cached) { seq = vks_take_seq(); key = sc_mix(sc_mix((uint64_t)(uintptr_t)sh, (uint64_t)g_vkt_reg_gen << 32 | vkm_pool_gen()), seq); }
     int note = st == 0 && (g_vk.has.checkpoints >= 2 || dl_find(sh->key) >= 0);   // the draw log notes only the shaders it watches
     if (note) { g_vsnote_n = 0; g_vsnote[0] = 0; }
     g_cur_sh = sh; g_cur_sh_pub = sh;
     if (sh->nb > MAXB) { RED_ONCE(42, "shader %s has %d bindings (more than %d)", sh->key, sh->nb, MAXB); return VK_NULL_HANDLE; }
     VkWriteDescriptorSet w[MAXB]; VkDescriptorBufferInfo bi[MAXB]; VkDescriptorImageInfo ii[MAXB]; VkBufferView bv[MAXB];
     int nw = 0;
+    for (int pass = 0; pass < (cached ? 2 : 1); pass++) {
     for (int i = 0; i < sh->nb; i++) {
         const vks_bind *b = &sh->b[i];
+        if (cached) {
+            int image = b->type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER || b->type == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+            if (image != (pass == 1)) {
+                if (image) {
+                    if (b->kind == VKB_TEX) key = sc_mix(key, tex_slot_h(st, (unsigned)b->reg));
+                    else if (b->kind == VKB_TEX_UBO) key = sc_mix(key, ubo_handle_word(st, b->reg, b->ubo_off));
+                    if (b->samp_kind == VKB_SAMP_UBO) key = sc_mix(key, ubo_handle_word(st, b->samp_reg, b->samp_off));
+                    else if (b->samp_kind == VKB_SAMP_SLOT && b->samp_reg >= 0 && b->samp_reg < 128) key = sc_mix(key, S->samp[st][b->samp_reg]);
+                }
+                continue;
+            }
+        }
         VkWriteDescriptorSet *x = &w[nw];
         *x = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, ds, b->binding, 0, 1, b->type, NULL, NULL, NULL};
         if (b->count != 1) { RED_ONCE(43, "shader %s: an array binding (%u elements) is not replayed: left unwritten", sh->key, b->count); continue; }
@@ -1280,6 +1306,12 @@ static VkDescriptorSet write_set_(const vks_shader *sh, int st, int *swrites) {
             else if (b->kind == VKB_DRV && (b->bank == 0 || b->bank == 2) && sh->drv_read[b->bank]) {
                 VkBuffer ab; VkDeviceSize ao; uint8_t *d = arena(DMSH_DRV_SIZE, g_vk.props.limits.minUniformBufferOffsetAlignment, &ab, &ao);
                 if (d) { drv_fill(d, sh, st, b->bank); *o = (VkDescriptorBufferInfo){ab, ao, DMSH_DRV_SIZE}; }
+            }
+            if (b->dyn) {   // the offset goes to the bind, ordered by binding number
+                int at = ndyn++;
+                while (at > 0 && dyn_binding[at - 1] > b->binding) { dyn_binding[at] = dyn_binding[at - 1]; dyn_offset[at] = dyn_offset[at - 1]; at--; }
+                dyn_binding[at] = b->binding; dyn_offset[at] = (uint32_t)o->offset; o->offset = 0;
+                x->descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
             }
             x->pBufferInfo = o; break; }
         case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER: {
@@ -1396,6 +1428,23 @@ static VkDescriptorSet write_set_(const vks_shader *sh, int st, int *swrites) {
         if (phb_) g_ph_ns[phk_] += PH_T() - phb_;
         nw++;
     }
+    if (cached && pass == 0) {
+        for (int i = 0; i < nw; i++) {   // the buffers just resolved (a dynamic one without its offset)
+            key = sc_mix(key, (uint64_t)bi[i].buffer);
+            key = sc_mix(sc_mix(key, bi[i].offset), bi[i].range);
+        }
+        for (int i = 0; i < ndyn; i++) g_dyn_off[st][i] = dyn_offset[i];
+        uint32_t at = (uint32_t)(key >> 40) & (SC_N - 1);
+        if (g_sc[at].key == key && g_sc[at].seq == seq && g_sc[at].sub == g_memo_sub) { g_n_set_cached++; return g_sc[at].ds; }
+    }
+    }
+    if (!sh->push) {
+        PH0(); ds = dset_alloc(sh->dsl); PH1(PH_WS_ALLOC);
+        if (!ds) return VK_NULL_HANDLE;
+        for (int i = 0; i < nw; i++) w[i].dstSet = ds;
+    }
+    if (sh->ndyn && !cached) for (int i = 0; i < ndyn; i++) g_dyn_off[st][i] = dyn_offset[i];
+    if (cached) { uint32_t at = (uint32_t)(key >> 40) & (SC_N - 1); g_sc[at].key = key; g_sc[at].seq = seq; g_sc[at].sub = g_memo_sub; g_sc[at].ds = ds; }
     { PH0();
       if (sh->push) { if (nw) vkCmdPushDescriptorSetKHR(g_pcb, g_pbp, g_playout, (uint32_t)sh->set, (uint32_t)nw, w); }
       else vkUpdateDescriptorSets(g_vk.dev, (uint32_t)nw, w, 0, NULL);
@@ -1424,7 +1473,7 @@ enum { DS_VP, DS_SC, DS_CULL, DS_FRONT, DS_TOPO, DS_BIAS_EN, DS_BIAS, DS_BCOL, D
        DS_BEN, DS_BEQ, DS_WM, DS_LOGIC_EN, DS_LOGIC, DS_A2C, DS_POLY, DS_DCLAMP, DS_LW, DS_VI, DS_VB0, DS_N = DS_VB0 + 17 };
 static struct {
     VkCommandBuffer cb; uint64_t seq, valid; int on;
-    VkPipelineLayout set_layout; VkDescriptorSet sets[5];
+    VkPipelineLayout set_layout; VkDescriptorSet sets[5]; uint32_t set_off[5][16];
     VkViewport vp; VkRect2D sc; uint32_t cull, front, topo, bias_en, dt, dw, dcmp, st, rd, restart, logic_en, logic, a2c, poly, dclamp;
     float bias[3], bcol[4]; uint32_t sopf[4], sopb[4], sm[2][3];
 } g_ds;
@@ -1717,10 +1766,11 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
         if (!ds) { g_st.draws_skipped++; return; }
         uint32_t binding = (uint32_t)sh[s]->set;
         if (sh[s]->push) g_ds.sets[binding] = VK_NULL_HANDLE;
-        else if (g_ds.on && g_ds.sets[binding] == ds) g_n_dup_set_binds++;
+        else if (g_ds.on && g_ds.sets[binding] == ds && (!sh[s]->ndyn || !memcmp(g_ds.set_off[binding], g_dyn_off[s], 4u * sh[s]->ndyn))) g_n_dup_set_binds++;
         else {
-            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, binding, 1, &ds, 0, NULL);
+            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, binding, 1, &ds, sh[s]->ndyn, sh[s]->ndyn ? g_dyn_off[s] : NULL);
             g_ds.sets[binding] = ds;
+            if (sh[s]->ndyn) memcpy(g_ds.set_off[binding], g_dyn_off[s], 4u * sh[s]->ndyn);
         }
     }
     if (g_ub_draw_ovl) { g_ub_draws++; if (!g_ub_draw_bad) g_ub_draws_ok++; }
@@ -2826,7 +2876,8 @@ void vkr_frame(uint64_t frame) {
     pgn = gn; pgs = gs;
     if (g_ss_on > 0 && g_ss_sets) { VKLOG("descriptor set inputs (setstats): %.1f sets per frame; seen in this or the last frame: %.1f %% with their exact inputs, %.1f %% with uniform ranges as size and 1 MB region (dynamic offsets)",
                                           (double)g_ss_sets / (double)(frame - pf), 100.0 * (double)g_ss_hit_exact / (double)g_ss_sets, 100.0 * (double)g_ss_hit_dyn / (double)g_ss_sets);
-                                    g_ss_sets = g_ss_hit_exact = g_ss_hit_dyn = 0; }
+                                    VKLOG("setstats: %.1f %% were seen earlier in the same submission (dynamic offsets)", 100.0 * (double)g_ss_hit_sub / (double)g_ss_sets);
+                                    g_ss_sets = g_ss_hit_exact = g_ss_hit_dyn = g_ss_hit_sub = 0; }
     vkr_stats_t s = g_st; uint64_t df = frame - pf; vkp_stats_t ps; vkp_stats(&ps); uint64_t shl, shf; vksh_stats(&shl, &shf);
     VKLOG("replay up to frame %llu, per frame: %.1f draws (%.1f skipped: no shader %llu, no pipeline %llu, no target %llu in all), %.1f passes, %.1f dispatches, %.1f clears, "
           "%.1f texture copies, %.1f buffer copies / updates / fills, %.1f descriptor sets, %.1f write-backs; %llu graphics + %llu compute pipelines (%.1f ms creating, worst %.1f ms), %llu shaders (%llu unusable)",
@@ -2839,6 +2890,7 @@ void vkr_frame(uint64_t frame) {
       void vkm_use_counts(uint64_t *, uint64_t *, uint64_t *); uint64_t uc_, uh_, us_; vkm_use_counts(&uc_, &uh_, &us_);
       VKLOG("replay calls per frame: dynamic state groups set %.1f, already set %.1f (dyn_dedupe); buffer views made %.1f; descriptor sets reused %.1f (set_reuse); write-backs into CPU_NO_ACCESS pools %.0f KB; memory uses %.0f (fast %.0f, synced %.0f); redundant descriptor binds skipped %.1f",
           (double)(g_n_ds_set - pset) / df, (double)(g_n_ds_skip - pskip) / df, (double)(g_n_bview - pv) / df, (double)(g_n_set_reused - preu) / df, (double)(na - pna) / 1024.0 / df, (double)(uc_ - puc) / df, (double)(uh_ - puh) / df, (double)(us_ - pus) / df, (double)(g_n_dup_set_binds - pbind) / df); puc = uc_; puh = uh_; pus = us_; pv = g_n_bview; pset = g_n_ds_set; pskip = g_n_ds_skip; preu = g_n_set_reused; pna = na; pbind = g_n_dup_set_binds; }
+    { static uint64_t pc_; VKLOG("descriptor sets served again with other offsets per frame: %.1f (set_cache)", (double)(g_n_set_cached - pc_) / df); pc_ = g_n_set_cached; }
     { static uint64_t cy0, ns0; VKLOG("replay command walks per frame: %.2f M TSC cycles on the CPU, %.2f ms", (double)(g_exec_cyc - cy0) / 1e6 / df, (double)(g_exec_ns - ns0) / 1e6 / df);
       cy0 = g_exec_cyc; ns0 = g_exec_ns; }
     { static uint64_t u0, u1; if (g_rt_unbind_kept - u0) VKLOG("target unbinds per frame: %.1f left the pass open (rt_unbind_keep), %.1f made real later", (double)(g_rt_unbind_kept - u0) / df, (double)(g_rt_unbind_real - u1) / df); u0 = g_rt_unbind_kept; u1 = g_rt_unbind_real; }
