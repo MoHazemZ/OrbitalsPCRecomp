@@ -2,7 +2,7 @@
 
 **Experimental Windows fork** · [Native LAN setup and verification](docs/NATIVE_LAN.md)
 
-This branch adds an opt-in path for Unreal UDP traffic between two PCs. Two full-game copies on one PC reached gameplay and each controlled a different character whose movement appeared on both screens. Both copies still rendered split screen. Shared interactions, progression and two-PC VPN play remain unverified. Normal offline launch is unchanged.
+This branch adds an opt-in path for Unreal UDP traffic between two PCs. In a test with two full-game copies on one PC, each player controlled a different character and both copies showed both players' movements. Orbitals uses split screen in online co-op, so each player sees both Maki and Omura. Shared interactions, progression and two-PC VPN play remain unverified. Normal offline launch is unchanged.
 
 **Liftoff is a native PC port of *Orbitals* for Windows and Linux / Steam Deck, made by static recompilation.**
 Co-op space adventure, split screen, controllers, the game's own rendering — running natively on Vulkan, built on your PC from your own copy.

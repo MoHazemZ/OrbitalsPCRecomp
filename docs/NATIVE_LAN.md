@@ -2,7 +2,9 @@
 
 This branch builds on Liftoff v0.1.7.5 and **SwitchRecomp by MZ Labs**. It runs a separate copy on each PC. It does not stream a screen, forward a controller or contact Nintendo matchmaking. LAN is off on ordinary startup.
 
-**Status** — Two copies of the 1.0.5 full edition ran on one Windows PC using distinct loopback addresses and isolated saves. Both reached the main menu, character selection and the opening level. The client followed the host's game selection. With a 256 MB host thread stack, both copies loaded and independently controlled different characters. Each character's movement appeared on both screens. Both screens still rendered split screen with one scripted controller connected per process. A shared interaction, progression, two-machine VPN traffic and offline local split-screen regression remain unverified. This branch is experimental.
+**Status** — Two copies of the 1.0.5 full edition ran on one Windows PC using distinct loopback addresses and isolated saves. Both reached the opening level. With one scripted controller per copy, the host moved Maki and the client moved Omura. Both copies showed each movement. Shared interactions, progression, two-PC VPN play and offline local co-op after the changes remain unverified.
+
+**Split screen is expected.** [Orbitals uses it in online co-op](https://www.gaming.net/reviews/orbitals-review/). Both PCs show Maki on the left and Omura on the right during the opening gameplay. Each player controls one character.
 
 ## What you need
 
@@ -38,7 +40,14 @@ Setup installs build tools locally. It normally links game data to the installat
 5. Close the diagnostic. Reopen the launcher. Select option 5 on the full game, then option 4 on the joining PC. Allow time for the first shader translations. Check the host log for `LAN: guest bound UDP 7777` before starting the joining copy. If it is missing, the listen server has not been demonstrated. The host menu is hidden for Friend's Pass.
 6. If the client stays black without progress, use Alt+F4 and check the logs. The tunnel can reconnect after a timeout. The game might require both players to start over. Option 1 or the original launcher starts offline without the temporary LAN settings.
 
-In the opening cutscene, hold B continuously to skip it. A brief press did not skip it in the local test. If B was already held during loading, release it and hold it again after the cutscene prompt appears.
+### Enter the lobby
+
+These steps worked with two full-game copies on one PC.
+
+1. On both copies, press **A** at the title screen and select **Play Local**. With the LAN connection active, the next screen in the test was labeled **Play Online**.
+2. Press **A** on each copy to join. Once both players show **Ready** on the host, the host selects **Start**. The client waits while the host selects a game.
+3. In the test, the host chose **Continue** with an existing save. At character selection the host pressed left for Maki, the client pressed right for Omura, and each confirmed with **A**.
+4. To skip the opening cutscene, wait for the prompt and hold **B** on both copies. If you started holding B during loading, release it and hold it again.
 
 ### Command line
 
@@ -65,7 +74,15 @@ Save each PC's `games\Orbitals\Orbitals.log` before restarting because the runti
 | SDK datagram check passed | The diagnostic received the other side's response through guest sockets. |
 | Game run shows guest bound UDP 7777 on host | A candidate listener exists. |
 | Game run shows sent and received guest datagrams | Bytes crossed the bridge. Handshake or lobby rejection is still possible. |
+| Both displays show Maki and Omura | The normal co-op layout. Check control and movement separately. |
+| Only the host moves, then only the client moves, and both copies show each action | Movement replicated in each direction during that test. |
 | Both PCs control distinct characters and agree on shared world changes | Evidence for the scenarios actually tested. |
+
+### Frame rate and network delay
+
+In a 72-second sample of opening gameplay with two copies sharing one laptop, the host averaged **12.9 FPS** and the client **14.1 FPS**. Both used the TCC game module. These rates come from the difference in Vulkan present counts divided by elapsed time between captures. The test used loopback and did not measure network latency over a VPN.
+
+On each Windows PC, press **F10**, open **Graphics** and turn on **FPS counter**. Compare frame rates in the same area of the opening level. Have one player move and stop while the other watches. Note whether the entire picture stutters, or whether only the remote character moves late or jumps back. Save both logs and the time of the first discrepancy.
 
 Test with separate local saves. On both PCs check role assignment, simultaneous movement in different directions, turning, jumping, landing on moving objects, and mutual visibility after a delay. Interact with one shared puzzle, release and reactivate it, trigger a checkpoint, respawn and change chapters. Compare both screens after each action. Disconnect one peer, confirm the other can leave, and test offline split-screen after a fresh normal launch. Record the build IDs, exact action and first divergence. Do not count seeing the same opening movie or a successful tunnel check as co-op.
 
@@ -77,7 +94,8 @@ The original experimental ZIP sampled controller reports in the video loop. This
 - The Switch2 platform config in the examined client selects NPLN for gameplay and beacon traffic. A process-local RomFS overlay requests Unreal's IP driver, IP connection and Null online subsystem. The host requests a listen server on the original front-end map. A client URL on the command line alone did not produce packets. Putting the numeric destination in `LocalMapOptions` with an empty default map triggered a real connection attempt. The overlay is discarded after exit. No edits are made to the game's packages or original user settings.
 - The executable contains Unreal movement and correction functions, rigid-state replication and game-specific RPC names including `UpdateLobbyReadyState_Server`, `SetTriggerCount_Server`, `SetCheckpoint_Multicast`, `InitiateCheckpointLoad_Multicast` and `OnSelectedChapter_Multicast`. The design relies on the original game for ownership, movement, physics, interactions, world events, travel and progression. These symbols alone prove neither successful session creation nor replication coverage. There is no parallel state serializer or guessed write to actor memory.
 - One connected Windows UDP socket carries authenticated virtual-port datagrams. Both roles retry the initial handshake, verify HMAC-SHA256 and session nonces, reject replays with a 64-packet window, and expire a silent peer after 10 seconds. Only the configured peer can receive guest broadcasts. Use a fresh random key each time. The tunnel authenticates data and relies on the VPN for encryption. Unreal handles gameplay reliability. There is no extra replay of lost game packets. Limits include 4096-byte datagrams, 64 queued per socket, nonblocking reads and waits capped at 10 ms.
-- A full-game host bind, bidirectional Unreal packet exchange, shared menu actions and replicated player movement were observed with two local processes. The loading crash reported `c00000fd` on a host thread in the TCC-built game module. Raising the host thread stack reserve from 64 MB to 256 MB allowed both processes to load the level. The launcher requests 256 MB for LAN sessions. The scripted test input was corrected so an unused second local controller does not appear connected. Each copy moved one distinct character and the other copy showed that movement. Both copies rendered two viewports, even with one scripted controller connected per process. Setting `bUseSplitscreen=False` in both temporary Unreal configurations did not change the layout in a second two-process gameplay test. A nearby door did not respond to a single interaction input, so shared interactions and progression remain unverified. The next tests should use two physical PCs, inspect character ownership and viewport behavior, and exercise a known working interaction and checkpoint.
+- A level-load crash reported `c00000fd` on a host thread in the TCC-built game module. Raising the host thread stack reserve from 64 MB to 256 MB allowed both processes to load the level. The launcher requests 256 MB for LAN sessions. The scripted input test now connects a second virtual controller only when a second script is present. The LAN launcher leaves the game's camera layout alone.
+- Pressing **A** once near a door had no visible effect. The next gameplay check needs a working interaction with an on-screen prompt and a checkpoint that both copies can reach.
 
 ## Attribution
 
