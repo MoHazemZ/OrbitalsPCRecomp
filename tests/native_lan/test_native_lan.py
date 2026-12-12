@@ -14,6 +14,26 @@ import launch
 
 
 class LaunchTests(unittest.TestCase):
+    def test_shader_layout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            game = root / "games" / "Orbitals"
+            game.mkdir(parents=True)
+            live = root / "games" / "nxshader" / "nxs_live.py"
+            live.parent.mkdir()
+            live.touch()
+            with self.assertRaisesRegex(ValueError, "dmsh_abi[.]h"):
+                launch.configure_graphics(game, {})
+            launch.configure_graphics(game, {"SWR_NO_NXS_LIVE": "1"})
+            header = root / "runtime" / "nvn" / "gfx" / "dmsh_abi.h"
+            header.parent.mkdir(parents=True)
+            header.touch()
+            launch.configure_graphics(game, {})
+            source = root / "tools" / "nxshader"
+            source.mkdir(parents=True)
+            live.rename(source / live.name)
+            launch.configure_graphics(game, {})
+
     def test_peers(self):
         for a, b in (("26.10.1.2", "26.10.1.3"), ("100.64.0.1", "100.127.255.254"),
                      ("192.168.2.3", "10.0.2.3"), ("127.0.0.1", "127.0.0.2")):

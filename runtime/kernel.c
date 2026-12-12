@@ -147,7 +147,15 @@ static void thread_body(void* p){
 
 void kthread_start(KThread* t){
   t->state=1;
-  if(plat_thread(thread_body,t,(size_t)64<<20)) fatal("could not create a system thread");
+  size_t host_stack=(size_t)64<<20;
+  const char* setting=getenv("SWR_HOST_THREAD_STACK_MB");
+  if(setting && *setting){
+    char* end=NULL; unsigned long mb=strtoul(setting,&end,10);
+    if(*end || (mb!=64 && mb!=128 && mb!=256 && mb!=512))
+      fatal("SWR_HOST_THREAD_STACK_MB must be 64, 128, 256 or 512");
+    host_stack=(size_t)mb<<20;
+  }
+  if(plat_thread(thread_body,t,host_stack)) fatal("could not create a system thread");
 }
 
 /* the stall report samples a thread through its host handle for ~130 ms; a thread that exits in the meantime waits

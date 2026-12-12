@@ -95,7 +95,27 @@ def make_overlay(root, data, host, local, peer):
         f"{url} {project} -port=7777 -MULTIHOME={local}\n", encoding="utf-8")
 
 
+def check_shader_layout(game, env):
+    # Match runtime/nvn_hook.c search order. nxs_live.py resolves junctions
+    # before importing dmsh_abi.py and reads this header at run time.
+    if "SWR_NO_NXS_LIVE" in env:
+        return
+    for root in (game, *game.parents[:3]):
+        for folder in (root / "tools" / "nxshader", root / "nxshader"):
+            if not (folder / "nxs_live.py").is_file():
+                continue
+            header = folder.resolve().parents[1] / "runtime" / "nvn" / "gfx" / "dmsh_abi.h"
+            if not header.is_file():
+                raise ValueError(f"Missing shader translator file {header}. "
+                                 "Restore runtime/nvn/gfx/dmsh_abi.h from the matching fork "
+                                 "before playing. Missing shaders can leave the screen black.")
+            return
+    print("Live shader translator not found. Only previously cached shaders can draw.",
+          file=sys.stderr)
+
+
 def configure_graphics(game, env):
+    check_shader_layout(game, env)
     # Same renderer and translator environment as tools/release/Play-Orbitals.ps1.
     tools = game / "toolchain"
     if not tools.is_dir():
@@ -143,6 +163,7 @@ def launch(args):
         raise ValueError("Use the same nonzero 32-hex-digit session key on both PCs.")
     env.update(SWR_LAN_ROLE=args.role, SWR_LAN_BIND=local, SWR_LAN_PEER=peer,
                SWR_LAN_PORT=str(args.port), SWR_LAN_KEY=key)
+    env.setdefault("SWR_HOST_THREAD_STACK_MB", "256")
     print(f"Orbitals {identity} | {args.role} | {local} <-> {peer} | UDP {args.port}", flush=True)
     with tempfile.TemporaryDirectory(prefix="session-", dir=cache) as folder:
         command = [str(exe)]

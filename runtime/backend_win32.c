@@ -608,7 +608,7 @@ void video_poll(void){
   if(kb2){ b=0; lx=ly=rx=ry=0; }
   /* Explicit test scripts provide controllers even when no physical pads are attached. */
   __atomic_store_n(&g_pad1_connected,devices[0].id!=0 || g_script[0]!=0 || g_script_file[0]!=0,__ATOMIC_RELEASE);
-  __atomic_store_n(&g_pad2_connected,devices[1].id!=0 || kb2 || g_script2[0]!=0 || g_script_file[0]!=0,__ATOMIC_RELEASE);
+  __atomic_store_n(&g_pad2_connected,devices[1].id!=0 || kb2 || g_script2[0]!=0,__ATOMIC_RELEASE);
   if(panel_input){ g_pad=(PadState){0}; g_pad2=(PadState){0}; return; }
   b|=pads[0].buttons;
   if(!lx&&!ly){ lx=pads[0].lx; ly=pads[0].ly; } if(!rx&&!ry){ rx=pads[0].rx; ry=pads[0].ry; }
