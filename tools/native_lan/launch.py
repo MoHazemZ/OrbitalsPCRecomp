@@ -10,6 +10,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 
 RANGES = tuple(map(ipaddress.ip_network, (
     "127.0.0.0/8", "100.64.0.0/10", "26.0.0.0/8",
@@ -135,6 +136,93 @@ def configure_graphics(game, env):
             env["PATH"] = str(folder) + os.pathsep + env.get("PATH", "")
 
 
+class JoinProgress:
+    """Distinguish the tunnel handshake from traffic on Unreal's game port."""
+
+    def __init__(self, host):
+        self.host = host
+        self.sent = self.received = self.warned = False
+        self.first_send = None
+
+    def update(self, line, now):
+        if "LAN: guest bound UDP 7777" in line and self.host:
+            return "Host is listening. Start option 4 on the other PC. Stay at A Start."
+        if "LAN: peer authenticated" in line:
+            return "Key accepted. Waiting for game traffic. Stay at the title screen."
+        if "LAN: peer disconnected" in line:
+            self.sent = self.received = self.warned = False
+            self.first_send = None
+            return "Peer disconnected. If the game stays black, restart both copies."
+        if self.sent and self.received:
+            return
+        if self.host and "LAN: guest bound UDP 14001" in line and not self.received:
+            return ("The host switched ports before the other game joined. If the client is black, "
+                    "close both with Alt+F4 and restart. Wait for A Start on BOTH screens, "
+                    "then choose PLAY LOCAL on both. Skip the PLAY ONLINE menu option.")
+        if "guest datagrams, latest " in line:
+            ports = line.split("latest ", 1)[1].strip().split(" -> ")
+            if len(ports) != 2:
+                return
+            src, dst = ports
+            if "LAN: sent " in line and (src if self.host else dst) == "7777" and not self.sent:
+                self.sent = True
+                self.first_send = now
+            if "LAN: received " in line and (dst if self.host else src) == "7777":
+                self.received = True
+            if self.sent and self.received:
+                return ("Game packets exchanged. Wait until BOTH screens show A Start, "
+                        "then press Space and select PLAY LOCAL on both.")
+        if self.sent and not self.received and not self.warned and now - self.first_send >= 30:
+            self.warned = True
+            return ("No game reply for 30 seconds. Check the host is at A Start. "
+                    "If it already entered a lobby, close both with Alt+F4 and restart.")
+
+
+def run_game(command, exe, env, host):
+    log = exe.with_suffix(".log")
+    # The runtime truncates this file on startup. Keep one log for troubleshooting
+    # and prevent a previous session from triggering the current status messages.
+    if log.is_file():
+        try:
+            log.replace(exe.with_suffix(".previous.log"))
+        except PermissionError as error:
+            raise ValueError(f"Cannot save the last log. Close any running copy of {exe.name} "
+                             f"and check access to {log}.") from error
+    progress = JoinProgress(host)
+    offset = 0
+    partial = b""
+    print("Wait for A Start on BOTH screens. Loading can take over 90 seconds.\n"
+          "Press Space, then choose PLAY LOCAL on both PCs. Skip the PLAY ONLINE menu option.\n"
+          "The lobby should say PLAY ONLINE automatically.",
+          flush=True)
+    with subprocess.Popen(command, cwd=exe.parent, env=env) as proc:
+        while True:
+            # Poll first so the last read includes everything flushed at exit.
+            code = proc.poll()
+            try:
+                with log.open("rb") as stream:
+                    stream.seek(offset)
+                    data = stream.read(1024 * 1024)
+                    offset = stream.tell()
+            except OSError:
+                data = b""
+            *lines, partial = (partial + data).split(b"\n")
+            now = time.monotonic()
+            for line in lines:
+                if b"LAN:" in line:
+                    message = progress.update(line.decode(errors="replace"), now)
+                    if message:
+                        print(message, flush=True)
+            warning = progress.update("", now)
+            if warning:
+                print(warning, flush=True)
+            if len(data) == 1024 * 1024:
+                continue
+            if code is not None:
+                return code
+            time.sleep(0.5)
+
+
 def launch(args):
     exe = args.exe.resolve(strict=True)
     cache = exe.parent / "Orbitals_lan_cache"
@@ -175,14 +263,10 @@ def launch(args):
             configure_graphics(exe.parent, env)
             make_overlay(Path(folder), data, args.role == "host", local, peer)
             env["SWR_ROMFS_EXTRA_OVERLAY"] = folder
-            print("Experimental IP driver. Verify game state on both screens.", flush=True)
-            if args.role == "join":
-                print("A missing or incompatible host can leave a black loading screen. "
-                      "Close the game with Alt+F4 to retry.", flush=True)
+            return run_game(command, exe, env, args.role == "host")
         code = subprocess.run(command, cwd=exe.parent, env=env, check=False).returncode
-        if args.check:
-            print("SDK round trip passed. Gameplay was not run." if code == 0
-                  else f"SDK check failed ({code}). Inspect the runtime log on both PCs.")
+        print("SDK round trip passed. Gameplay was not run." if code == 0
+              else f"SDK check failed ({code}). Inspect the runtime log on both PCs.")
         return code
 
 

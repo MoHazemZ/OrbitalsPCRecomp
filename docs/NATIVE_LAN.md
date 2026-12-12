@@ -2,7 +2,7 @@
 
 This branch builds on Liftoff v0.1.7.5 and **SwitchRecomp by MZ Labs**. It runs a separate copy on each PC. It does not stream a screen, forward a controller or contact Nintendo matchmaking. LAN is off on ordinary startup.
 
-**Status** — Two copies of the 1.0.5 full edition ran on one Windows PC using distinct loopback addresses and isolated saves. Both reached the opening level. With one scripted controller per copy, the host moved Maki and the client moved Omura. Both copies showed each movement. Shared interactions, progression, two-PC VPN play and offline local co-op after the changes remain unverified.
+**Status** — Two copies of the 1.0.5 full edition ran on one Windows PC using distinct loopback addresses and isolated saves. Both reached the opening level. With one scripted controller per copy, the host moved Maki and the client moved Omura. Both copies showed each movement. On two physical PCs the session keys matched, but the first attempt stalled before the lobby. Shared interactions, progression, two-PC gameplay, VPN play and offline local co-op after the changes remain unverified.
 
 **Split screen is expected.** [Orbitals uses it in online co-op](https://www.gaming.net/reviews/orbitals-review/). Both PCs show Maki on the left and Omura on the right during the opening gameplay. Each player controls one character.
 
@@ -37,17 +37,25 @@ Setup installs build tools locally. It normally links game data to the installat
 2. Allow inbound UDP 47015 from the other PC for the game executable on each machine if Windows Firewall or a VPN policy blocks it. Keep the rule specific to the peer and interface. Leave the firewall enabled.
 3. Open `tools\native_lan\Orbitals LAN.cmd` on both PCs. Press K on one PC to generate a random key. Share it privately. Use the same key on both machines for that session. The key prompt hides typing.
 4. Run option 2 on the host and option 3 on the other PC within 30 seconds. Both should report an SDK round trip. This diagnostic loads the game module and exchanges test messages via the SDK. It never starts a level.
-5. Close the diagnostic. Reopen the launcher. Select option 5 on the full game, then option 4 on the joining PC. Allow time for the first shader translations. Check the host log for `LAN: guest bound UDP 7777` before starting the joining copy. If it is missing, the listen server has not been demonstrated. The host menu is hidden for Friend's Pass.
-6. If the client stays black without progress, use Alt+F4 and check the logs. The tunnel can reconnect after a timeout. The game might require both players to start over. Option 1 or the original launcher starts offline without the temporary LAN settings.
+5. Close the diagnostic. Reopen the launcher and select **5** on the full-game host. When the launcher says **Host is listening**, select **4** on the joining PC. The host option is hidden for Friend's Pass.
+6. **Leave the host at A Start until both PCs show A Start.** A black screen during loading can last over 90 seconds. The launcher shows **Key accepted** first and **Game packets exchanged** when traffic has flowed both ways on the game port. Keep waiting for both title screens.
 
 ### Enter the lobby
 
 These steps worked with two full-game copies on one PC.
 
-1. On both copies, press **A** at the title screen and select **Play Local**. With the LAN connection active, the next screen in the test was labeled **Play Online**.
-2. Press **A** on each copy to join. Once both players show **Ready** on the host, the host selects **Start**. The client waits while the host selects a game.
+1. Press **A** (default keyboard **Space**) on each title screen. Select **Play Local** on both. Skip the **Play Online** main menu option. When the games are connected, the red lobby should show **Play Online** automatically.
+2. Press **A** on each copy to join. Each player can use their own keyboard with **Keyboard player** set to **1**. Once both players show **Ready**, only the host sees **Start**. The host selects it while the client waits.
 3. In the test, the host chose **Continue** with an existing save. At character selection the host pressed left for Maki, the client pressed right for Omura, and each confirmed with **A**.
-4. To skip the opening cutscene, wait for the prompt and hold **B** on both copies. If you started holding B during loading, release it and hold it again.
+4. To skip the opening cutscene, wait for the prompt and hold **B** (default keyboard **Z**) on both copies. If you started holding B during loading, release it and hold it again.
+
+### If the joining screen stays black
+
+In a test on two PCs, both keys were accepted. The host entered **Play Online** before the joining PC sent its first game packet. The client sent 19 packets to port 7777 and got no reply. Repeating that menu choice in a separate host test closed the socket on 7777 and opened port 14001. Waiting longer on the client cannot restore the original listener.
+
+If the launcher reports that the host switched ports before joining, close both games with **Alt+F4** and start again at step 5. If the client reports no reply and the host is still at **A Start**, save both logs before restarting. Option 1 or the original launcher starts offline without the temporary LAN settings.
+
+In a second test on one PC, the client launched 113 seconds after the host. The host stayed at **A Start** and answered the first game packet 135 seconds after launch. Following the steps above brought both copies to the online lobby. Both players could mark themselves ready.
 
 ### Command line
 
@@ -65,7 +73,7 @@ Remove `--check` on both sides when testing the game. An existing installed buil
 
 ## How to tell what worked
 
-Save each PC's `games\Orbitals\Orbitals.log` before restarting because the runtime overwrites it. For extra socket call logging set `$env:SWR_LAN_TRACE = '1'` in the current terminal before launching. Keep keys and personal paths out of reports.
+Save each PC's `games\Orbitals\Orbitals.log` before restarting. Options 4 and 5 keep the previous log beside it as `Orbitals.previous.log`. Diagnostics and offline launches can overwrite the current log. For extra socket call logging set `$env:SWR_LAN_TRACE = '1'` in the current terminal before launching. Keep keys and personal paths out of reports.
 
 | Observation | What it establishes |
 |---|---|

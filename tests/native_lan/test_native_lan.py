@@ -1,4 +1,6 @@
 # Python 3.10+ | Orbitals.exe and SDK test process | Win64 | UE5, minor version unverified
+from contextlib import redirect_stdout
+import io
 import os
 from pathlib import Path
 import secrets
@@ -14,6 +16,51 @@ import launch
 
 
 class LaunchTests(unittest.TestCase):
+    def test_game_log_is_scoped_to_current_launch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "Orbitals.exe"
+            log = exe.with_suffix(".log")
+            old = "LAN: guest bound UDP 14001\n"
+            log.write_text(old)
+            # Split the first packet message across two reads, then exit immediately.
+            script = (
+                "from pathlib import Path\n"
+                "Path('Orbitals.log').write_bytes(b' ' * (1024*1024-8) + "
+                "b'LAN: received 1 guest datagrams, latest 49152 -> 7777\\r\\n'"
+                "b'LAN: sent 1 guest datagrams, latest 7777 -> 49152\\r\\n')\n"
+                "raise SystemExit(7)"
+            )
+            output = io.StringIO()
+            with redirect_stdout(output):
+                code = launch.run_game([sys.executable, "-B", "-c", script], exe, os.environ, True)
+            self.assertEqual(code, 7)
+            self.assertEqual(exe.with_suffix(".previous.log").read_text(), old)
+            self.assertEqual(output.getvalue().count("Game packets exchanged"), 1)
+            self.assertNotIn("switched ports", output.getvalue())
+
+    def test_slow_client_and_one_way_traffic(self):
+        progress = launch.JoinProgress(False)
+        self.assertIn("Waiting", progress.update("LAN: peer authenticated", 2))
+        self.assertIsNone(progress.update("", 95))
+        send = "LAN: sent 1 guest datagrams, latest 49152 -> 7777"
+        self.assertIsNone(progress.update(send, 96))
+        self.assertIsNone(progress.update("LAN: received 1 guest datagrams, latest 14001 -> 49152", 97))
+        self.assertIn("No game reply", progress.update("", 126))
+        self.assertIsNone(progress.update("", 130))
+        reply = "LAN: received 1000 guest datagrams, latest 7777 -> 49152"
+        self.assertIn("PLAY LOCAL", progress.update(reply, 131))
+        self.assertIsNone(progress.update(reply, 132))
+        self.assertIn("disconnected", progress.update("LAN: peer disconnected, resetting session", 150))
+        self.assertIsNone(progress.update(send, 160))
+
+    def test_host_needs_game_traffic_in_both_directions(self):
+        progress = launch.JoinProgress(True)
+        self.assertIn("listening", progress.update("LAN: guest bound UDP 7777", 15))
+        self.assertIn("Waiting", progress.update("LAN: peer authenticated", 39))
+        self.assertIn("restart", progress.update("LAN: guest bound UDP 14001", 104))
+        self.assertIsNone(progress.update("LAN: received 1 guest datagrams, latest 49152 -> 7777", 133))
+        self.assertIn("PLAY LOCAL", progress.update("LAN: sent 1 guest datagrams, latest 7777 -> 49152", 134))
+
     def test_shader_layout(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
