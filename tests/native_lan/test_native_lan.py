@@ -6,10 +6,12 @@ import os
 from pathlib import Path
 import secrets
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools" / "native_lan"))
@@ -17,6 +19,86 @@ import launch
 
 
 class LaunchTests(unittest.TestCase):
+    def test_frame_profiles_are_opt_in_and_honor_overrides(self):
+        env = {"SWR_PRESENT_INTERVAL": "2", "NXRT_VK_COMPLETION_WAKE": "0"}
+        original = env.copy()
+        launch.apply_frame_profile(env, "game")
+        self.assertEqual(env, original)
+        with redirect_stdout(io.StringIO()):
+            launch.apply_frame_profile(env, "fast")
+            basic = {}
+            launch.apply_frame_profile(basic, "60")
+        self.assertEqual(env, dict(original, SWR_ASYNC_SUBMIT="1", SWR_SYNC_TARGET_FENCE="1"))
+        self.assertEqual(basic, {"SWR_PRESENT_INTERVAL": "1", "SWR_ASYNC_SUBMIT": "1"})
+        with self.assertRaises(ValueError):
+            launch.apply_frame_profile({}, "invalid")
+
+    def test_hybrid_cpu_selection(self):
+        def core(index, physical, speed, group=0, flags=0):
+            return struct.pack("<IIIHBB2xBB12x", 32, 0, index + 256, group,
+                               index, physical, speed, flags)
+        fast = b"".join(core(i, i // 2, 1) for i in range(12))
+        records = fast + core(12, 6, 0) + core(13, 7, 0)
+        self.assertEqual(launch.performance_mask(records, 0xffff), 0x555)
+        self.assertEqual(launch.performance_mask(records, 0xfffe), 0x556)
+        self.assertEqual(launch.performance_mask(records, 0xfffc), 0)
+        for invalid in (fast, records[:-1], b"\0" * 32, records + core(0, 0, 1, group=1)):
+            self.assertEqual(launch.performance_mask(invalid, 0xffff), 0)
+        reserved = core(0, 0, 1, flags=2) + records[32:]
+        self.assertEqual(launch.performance_mask(reserved, 0xffff), 0x556)
+
+    def test_fast_profile_keeps_display_clock(self):
+        with redirect_stdout(io.StringIO()):
+            env = {}
+            launch.apply_frame_profile(env, "fast")
+            custom = {"NXRT_VK_PRESENT": "fifo", "SWR_PACE": "1"}
+            launch.apply_frame_profile(custom, "fast")
+        self.assertEqual(env, {"SWR_PRESENT_INTERVAL": "1", "SWR_ASYNC_SUBMIT": "1",
+                               "SWR_SYNC_TARGET_FENCE": "1", "NXRT_VK_COMPLETION_WAKE": "1",
+                               "SWR_PACE": "0", "NXRT_VK_PRESENT": "mailbox"})
+        self.assertEqual(custom["NXRT_VK_PRESENT"], "fifo")
+        self.assertEqual(custom["SWR_PACE"], "1")
+
+    def test_menu_profile_is_session_only(self):
+        with mock.patch.object(launch, "build_id", return_value=launch.FULL_BUILD), \
+                mock.patch.object(launch, "launch", return_value=0) as run, \
+                mock.patch("builtins.input", side_effect=["f", "1", "1", "f", "5", "127.0.0.2"]), \
+                redirect_stdout(io.StringIO()):
+            launch.menu()
+            launch.menu()
+            launch.menu("60")
+        choices = [(call.args[0].role, call.args[0].frames) for call in run.call_args_list]
+        self.assertEqual(choices, [("offline", "60"), ("offline", "game"), ("host", "fast")])
+
+    def test_no_affinity_change_for_basic_profile(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(launch, "prefer_fast_cores", side_effect=OSError) as prefer, \
+                redirect_stdout(io.StringIO()):
+            exe = Path(tmp) / "Orbitals.exe"
+            for mode in ("game", "60", "fast"):
+                cmd = [sys.executable, "-B", "-c", "raise SystemExit(9)"]
+                with launch.start_game(cmd, exe, dict(os.environ), mode) as proc:
+                    self.assertEqual(proc.wait(), 9)
+            prefer.assert_called_once_with(proc.pid)
+
+    def test_sdk_check_does_not_set_frame_options(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(launch, "build_id", return_value=launch.FULL_BUILD), \
+                mock.patch.object(launch, "addresses", return_value=("127.0.0.1", "127.0.0.2")), \
+                mock.patch.dict(os.environ, {"SWR_LAN_KEY": secrets.token_hex(16)}, clear=True), \
+                mock.patch.object(launch, "start_game") as game, \
+                mock.patch.object(subprocess, "run") as sdk, redirect_stdout(io.StringIO()):
+            exe = Path(tmp) / "Orbitals.exe"
+            exe.write_bytes(b"--check-lan")
+            exe.with_name("Orbitals_code.dll").touch()
+            sdk.return_value.returncode = 0
+            args = launch.argparse.Namespace(exe=exe, role="join", peer="127.0.0.1", bind=None,
+                                             port=47015, check=True, frames="fast")
+            self.assertEqual(launch.launch(args), 0)
+            game.assert_not_called()
+            self.assertEqual(sdk.call_args.args[0], [str(exe.resolve()), "--check-lan"])
+            self.assertNotIn("SWR_PRESENT_INTERVAL", sdk.call_args.kwargs["env"])
+
     def test_game_log_is_scoped_to_current_launch(self):
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / "Orbitals.exe"

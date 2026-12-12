@@ -1,6 +1,7 @@
 # Python 3.10+ | Orbitals.exe | SwitchRecomp Win64 | UE5, minor version unverified
 """Start one experimental Orbitals LAN instance or run its SDK link check."""
 import argparse
+from contextlib import contextmanager
 import getpass
 import hashlib
 import ipaddress
@@ -10,6 +11,7 @@ from pathlib import Path
 import re
 import secrets
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -24,6 +26,8 @@ PASS_BUILD = "84dc546cd0896d09582f02293c4edbce"
 ENGINE = Path("Orbitals/Saved/Config/Switch2/Engine.ini")
 FRONTEND = "/Game/Orbitals/Maps/MainMenu/P_FrontEnd"
 DRIVER = "/Script/OnlineSubsystemUtils.IpNetDriver"
+FRAME_PROFILES = {"game": "Game settings", "60": "Native 60 FPS target",
+                  "fast": "Native 60 FPS target + CPU and GPU timing options"}
 
 
 def scope(ip):
@@ -301,7 +305,106 @@ class JoinProgress:
                     "If it already entered a lobby, close both with Alt+F4 and restart.")
 
 
-def run_game(command, exe, env, host):
+def performance_mask(records, allowed):
+    """Pick one logical CPU per fast physical core on suitable hybrid x64 CPUs."""
+    offset = 0
+    cores = {}
+    classes = set()
+    while offset < len(records):
+        if len(records) - offset < 8:
+            return 0
+        size, kind = struct.unpack_from("<II", records, offset)
+        if size < 8 or size > len(records) - offset:
+            return 0
+        if kind == 0:
+            # SYSTEM_CPU_SET_INFORMATION.CpuSet, including EfficiencyClass and AllFlags.
+            if size < 32:
+                return 0
+            group, index, core, speed, flags = struct.unpack_from("<HBB2xBB", records, offset + 12)
+            if group or index >= 64:
+                return 0
+            classes.add(speed)
+            if allowed & (1 << index) and not (flags & 2 and not flags & 4):
+                key = (speed, core)
+                cores[key] = min(index, cores.get(key, index))
+        offset += size
+    if len(classes) < 2:
+        return 0
+    fastest = max(classes)
+    mask = sum(1 << index for (speed, _), index in cores.items() if speed == fastest)
+    return mask if mask.bit_count() >= 6 else 0
+
+
+def prefer_fast_cores(pid):
+    if sys.platform != "win32" or struct.calcsize("P") != 8:
+        return 0
+    import ctypes as c
+    kernel = c.WinDLL("kernel32", use_last_error=True)
+    query = getattr(kernel, "GetSystemCpuSetInformation", None)
+    if query is None:
+        return 0
+    kernel.OpenProcess.restype = c.c_void_p
+    # PROCESS_QUERY_INFORMATION | PROCESS_SET_INFORMATION on this game child only.
+    child = c.c_void_p(kernel.OpenProcess(0x0600, False, pid))
+    if not child:
+        return 0
+    try:
+        count = c.c_uint32()
+        query(None, 0, c.byref(count), child, 0)
+        if not 32 <= count.value <= 1024 * 1024:
+            return 0
+        data = c.create_string_buffer(count.value)
+        if not query(data, len(data), c.byref(count), child, 0):
+            return 0
+        allowed, system = c.c_size_t(), c.c_size_t()
+        if not kernel.GetProcessAffinityMask(child, c.byref(allowed), c.byref(system)):
+            return 0
+        mask = performance_mask(data.raw[:count.value], allowed.value)
+        if mask and kernel.SetProcessAffinityMask(child, c.c_size_t(mask)):
+            return mask.bit_count()
+        return 0
+    finally:
+        kernel.CloseHandle(child)
+
+
+def apply_frame_profile(env, frames):
+    """Set per-launch overrides only for gameplay. Leave custom overrides intact."""
+    if frames == "game":
+        return
+    if frames not in ("60", "fast"):
+        raise ValueError("Unknown frame profile")
+    env.setdefault("SWR_PRESENT_INTERVAL", "1")
+    env.setdefault("SWR_ASYNC_SUBMIT", "1")
+    if frames == "fast":
+        env.setdefault("SWR_SYNC_TARGET_FENCE", "1")
+        env.setdefault("NXRT_VK_COMPLETION_WAKE", "1")
+        # Keep the emulated display clock. Avoid a second wait before presenting
+        # at its native rate. Never remove pacing from a custom two-vblank setup.
+        if env["SWR_PRESENT_INTERVAL"] == "1" and env["SWR_ASYNC_SUBMIT"] == "1":
+            env.setdefault("SWR_PACE", "0")
+            env.setdefault("NXRT_VK_PRESENT", "mailbox")
+    if env["SWR_PRESENT_INTERVAL"] != "1" or env["SWR_ASYNC_SUBMIT"] != "1":
+        print("Custom environment settings override the native 60 FPS profile.", flush=True)
+    else:
+        print("Native 60 FPS target, experimental. Actual FPS depends on the scene and CPU.",
+              flush=True)
+
+
+@contextmanager
+def start_game(command, exe, env, frames):
+    apply_frame_profile(env, frames)
+    with subprocess.Popen(command, cwd=exe.parent, env=env) as proc:
+        if frames == "fast":
+            try:
+                count = prefer_fast_cores(proc.pid)
+            except OSError:
+                count = 0
+            print(f"Game scheduled on {count} performance cores." if count
+                  else "Using Windows CPU scheduling.", flush=True)
+        yield proc
+
+
+def run_game(command, exe, env, host, frames="game"):
     log = exe.with_suffix(".log")
     # The runtime truncates this file on startup. Keep one log for troubleshooting
     # and prevent a previous session from triggering the current status messages.
@@ -318,7 +421,7 @@ def run_game(command, exe, env, host):
           "Press Space, then choose PLAY LOCAL on both PCs. Skip the PLAY ONLINE menu option.\n"
           "The lobby should say PLAY ONLINE automatically.",
           flush=True)
-    with subprocess.Popen(command, cwd=exe.parent, env=env) as proc:
+    with start_game(command, exe, env, frames) as proc:
         while True:
             # Poll first so the last read includes everything flushed at exit.
             code = proc.poll()
@@ -359,8 +462,8 @@ def launch(args):
             if name.startswith("SWR_LAN_"):
                 del env[name]
         configure_graphics(exe.parent, env)
-        return subprocess.run([str(exe), "--renderer=vulkan"], cwd=exe.parent, env=env,
-                              check=False).returncode
+        with start_game([str(exe), "--renderer=vulkan"], exe, env, args.frames) as proc:
+            return proc.wait()
     local, peer = addresses(args.peer, args.bind, args.port)
     data = exe.with_name(exe.stem + "_data")
     identity = build_id(data)
@@ -388,14 +491,14 @@ def launch(args):
             configure_graphics(exe.parent, env)
             make_overlay(Path(folder), data, args.role == "host", local, peer)
             env["SWR_ROMFS_EXTRA_OVERLAY"] = folder
-            return run_game(command, exe, env, args.role == "host")
+            return run_game(command, exe, env, args.role == "host", args.frames)
         code = subprocess.run(command, cwd=exe.parent, env=env, check=False).returncode
         print("SDK round trip passed. Gameplay was not run." if code == 0
               else f"SDK check failed ({code}). Inspect the runtime log on both PCs.")
         return code
 
 
-def menu():
+def menu(frames="game"):
     identity = build_id(GAME.with_name("Orbitals_data"))
     edition = "Friend's Pass" if identity == PASS_BUILD else "Full" if identity == FULL_BUILD else "Unknown"
     print(f"\nOrbitals 1.0.5  |  {edition}  |  Experimental LAN\nSwitchRecomp by MZ Labs\n")
@@ -406,16 +509,22 @@ def menu():
     else:
         print("    Hosting a game requires the full edition.")
     print("P   Prepare shaders once before playing\nK   Generate a fresh shared key\nQ   Exit")
+    print(f"F   Change frame profile  |  {FRAME_PROFILES[frames]}")
     while True:
         choice = input("\nChoose an option: ").strip().lower()
         if choice == "q":
             return 0
+        if choice == "f":
+            profiles = tuple(FRAME_PROFILES)
+            frames = profiles[(profiles.index(frames) + 1) % len(profiles)]
+            print(f"For this launch only  |  {FRAME_PROFILES[frames]}")
+            continue
         if choice == "k":
             print("Share this privately with the other player for this session only.")
             print(secrets.token_hex(16))
             continue
         if choice == "1":
-            return launch(argparse.Namespace(role="offline", exe=GAME))
+            return launch(argparse.Namespace(role="offline", exe=GAME, frames=frames))
         if choice == "p":
             if launch(argparse.Namespace(role="prepare", exe=GAME)):
                 return 1
@@ -424,18 +533,22 @@ def menu():
             role = "host" if choice in ("2", "5") else "join"
             peer = input("Other PC's LAN, Radmin or Tailscale IPv4 address: ").strip()
             return launch(argparse.Namespace(role=role, peer=peer, exe=GAME, bind=None,
-                                             check=choice in ("2", "3"), port=47015))
+                                             check=choice in ("2", "3"), port=47015, frames=frames))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="role", required=True)
-    sub.add_parser("menu", help="interactive Windows launcher")
-    sub.add_parser("offline", help="start without LAN").add_argument("--exe", type=Path, default=GAME)
+    frame_args = argparse.ArgumentParser(add_help=False)
+    frame_args.add_argument("--frames", choices=tuple(FRAME_PROFILES), default="game",
+                            help="optional per-process frame profile for gameplay only")
+    sub.add_parser("menu", help="interactive Windows launcher", parents=[frame_args])
+    offline = sub.add_parser("offline", help="start without LAN", parents=[frame_args])
+    offline.add_argument("--exe", type=Path, default=GAME)
     sub.add_parser("prepare", help="prepare shaders before launch").add_argument("--exe", type=Path, default=GAME)
     sub.add_parser("key", help="generate a fresh shared key locally")
     for role in ("host", "join"):
-        p = sub.add_parser(role)
+        p = sub.add_parser(role, parents=[frame_args])
         p.add_argument("peer", help="the other computer's LAN or VPN IPv4 address")
         p.add_argument("--bind", help="local IPv4 address (default uses the route to peer)")
         p.add_argument("--port", type=int, default=47015)
@@ -447,7 +560,7 @@ def main():
         return 0
     try:
         if args.role == "menu":
-            return menu()
+            return menu(args.frames)
         return launch(args)
     except (OSError, ValueError, EOFError) as error:
         print(error, file=sys.stderr)

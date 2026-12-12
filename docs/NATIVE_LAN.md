@@ -31,6 +31,24 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\release\setup-wi
 
 Setup installs build tools locally. It normally links game data to the installation. Keep the extracted directory in place. The upstream [build guide](../BUILDING.md) covers other options. This performance revision changes the build fingerprint. Rebuild the runtime and game module together. For a patch instead of a clone, check out upstream commit `511e6b4c3977db604384c25955910b91132b4df7`, run `git apply --check <patch>` and `git apply <patch>`, then use the same build steps.
 
+## Native frame rate options
+
+Press **F** before choosing **1**, **4** or **5**. The selection lasts one launch. The same profiles are available as `--frames game`, `--frames 60` and `--frames fast` on the menu, offline, host and join commands. The standard launcher starts with game settings. Connection checks and shader preparation ignore the selection.
+
+| Choice | What it changes |
+| --- | --- |
+| Game settings | Leaves the frame rate and scheduling to the port and your INI. |
+| Native 60 FPS target | Requests one vblank per frame and moves NVN translation to a separate thread, as in the port's experimental `ue_fps=60` mode. |
+| Native 60 FPS target + CPU and GPU timing options | Waits on the requested GPU fence, wakes the completion thread on submission and requests Vulkan mailbox presentation. It removes the extra pacing wait while keeping the 60 Hz emulated display. On supported hybrid Windows x64 CPUs it selects one logical processor on each fast core for the game process. |
+
+Start the interactive menu with the last option already selected.
+
+```powershell
+.\games\python\python.exe -B .\tools\native_lan\launch.py menu --frames fast
+```
+
+The fast profile requests `SWR_SYNC_TARGET_FENCE=1`, `NXRT_VK_COMPLETION_WAKE=1`, `SWR_PACE=0` and `NXRT_VK_PRESENT=mailbox` in addition to `SWR_PRESENT_INTERVAL=1` and `SWR_ASYNC_SUBMIT=1`. Vulkan falls back to FIFO where mailbox is unavailable. The CPU selection requires a single processor group, distinct efficiency classes and at least six available performance cores. Other PCs keep Windows scheduling. The launcher respects inherited affinity limits and explicit environment overrides. It changes no power plan, save or INI file, and enables no frame generation. The profiles are experimental. If you see visual glitches, poor pacing or gameplay issues, restart with **Game settings**. Keep identical settings on both PCs while comparing runs.
+
 ## Prepare shaders before playing
 
 Close the game first. On each PC, run `tools\native_lan\Orbitals LAN.cmd` and press **P** once before hosting or joining. From the checkout, `.\games\python\python.exe -B .\tools\native_lan\launch.py prepare` runs the same step. A first run may take a while and needs room for temporary files. Keep both PCs out of the lobby until preparation finishes.
@@ -114,6 +132,22 @@ One offline process averaged 29.18 FPS across a separate 75.67-second sample of 
 On each Windows PC, press **F10**, open **Graphics** and turn on **FPS counter**. Compare frame rates in the same area of the opening level. Have one player move and stop while the other watches. Note whether the entire picture stutters, or whether only the remote character moves late or jumps back. Save both logs and the time of the first discrepancy.
 
 Test with separate local saves. On both PCs check role assignment, simultaneous movement in different directions, turning, jumping, landing on moving objects, and mutual visibility after a delay. Interact with one shared puzzle, release and reactivate it, trigger a checkpoint, respawn and change chapters. Compare both screens after each action. Disconnect one peer, confirm the other can leave, and test offline split-screen after a fresh normal launch. Record the build IDs, exact action and first divergence. Do not count seeing the same opening movie or a successful tunnel check as co-op.
+
+## Offline frame profile measurements
+
+We measured one full 1.0.5 GCC process in offline split-screen on the same i7-13620H and RTX 5060 Laptop GPU as the loopback test. Two scripted pads moved through the opening of Repair the Ship and stopped near the door. The window was 720×405, captures were 1920×1080 and the audio was muted. The screen shows both players throughout. One run per configuration, with varying warmup and background load.
+
+| Profile | Sample | Average FPS | Typical p95 | Longest frame in full windows |
+| --- | ---: | ---: | ---: | ---: |
+| Previous GCC settings | 75.67 s | 29.18 | 41.81 ms | 149.92 ms |
+| Native 60 target | 75.23 s | 39.76 | 39.71 ms | 99.10 ms |
+| Target plus CPU selection and GPU wait options | 74.45 s | 38.98 | 37.28 ms | 83.21 ms |
+| Same options with a 720p scene | 74.56 s | 39.83 | 36.39 ms | 154.66 ms |
+| Fast profile, original scene resolution and mailbox presentation | 74.67 s | 44.86 | 28.08 ms | 90.40 ms |
+
+Average FPS uses the change in the Vulkan present counter divided by elapsed time between two gameplay captures. Typical p95 is the median of the 95th-percentile frame intervals from complete 300-frame reporting windows within the sample. The last column uses the largest maximum from those windows. Partial windows at the endpoints are excluded from both latency columns. All tests reused the prepared shader cache. No shader translation waits were logged in these runs. Slow frames remained, including texture uploads and GPU waits. These short samples do not establish sustained 60 FPS or two-PC performance.
+
+In the fast run the complete windows ranged from 37.16 to 57.20 FPS. The separate game-side `frames.csv` recorded 24 intervals longer than 50 ms, with a peak of 123.14 ms, from one second after the opening capture until the last capture. That measures the game’s submission cadence. The table measures Vulkan presents. The input script’s 36.5 seconds took 36.5 seconds on the log clock. This checks basic pacing in the sample, leaving longer sessions and network timing unverified.
 
 ## Implementation and limits
 
