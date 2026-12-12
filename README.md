@@ -2,7 +2,9 @@
 
 **Experimental Windows fork** · [Native LAN setup and verification](docs/NATIVE_LAN.md)
 
-This branch adds an opt-in path for Unreal UDP traffic between two PCs. In a test with two full-game copies on one PC, each player controlled a different character and both copies showed both players' movements. Orbitals uses split screen in online co-op, so each player sees both Maki and Omura. Shared interactions, progression and gameplay on separate PCs remain unverified. Normal offline launch is unchanged.
+This branch adds an opt-in path for Unreal UDP traffic between two PCs. Two full-game instances on one PC showed movement in both directions. A later session on a desktop and laptop reached the opening level over a home LAN. Both screens show both characters. Shared interactions, progression and VPN play still need testing. See the [two-PC report](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/67) for the tested revision.
+
+**Performance experiment** — This branch also incorporates CPU and Vulkan changes from the upstream 0.1.7.6-rc1 test build. Rebuild both the runtime and game code. Select **P** in the LAN launcher to prepare shaders before you play. Offline startup keeps networking disabled.
 
 **Joining a LAN game** — Leave the host at **A Start** until both PCs show that prompt. Then choose **Play Local** on both. The lobby should say **Play Online** automatically. Picking **Play Online** in the main menu before the client has joined can leave the client on a black screen.
 

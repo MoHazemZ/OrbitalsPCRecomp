@@ -32,6 +32,19 @@ def compute_capture():
     return key, ctl, code
 
 
+class LiveLookupTests(unittest.TestCase):
+    def test_only_requested_keys_are_read_and_partial_entries_retry(self):
+        from unittest.mock import Mock
+        cache = Mock()
+        cache.lookup.side_effect = [(b'present', {}), None, OSError(), ValueError()]
+        done = set()
+        pending = L.untranslated(['ready', 'new', 'busy', 'broken'], cache, 'active', done)
+        self.assertEqual(pending, ['new', 'busy', 'broken'])
+        self.assertEqual(done, {'ready'})
+        self.assertEqual([call.args for call in cache.lookup.call_args_list],
+                         [(k, 'active') for k in ('ready', 'new', 'busy', 'broken')])
+
+
 class TexelBufferSelectionTests(unittest.TestCase):
     def test_literal_widths_and_instruction_numbers_are_not_buffer_uses(self):
         words = [S.MAGIC, 0x00010600, 0, 100, 0,

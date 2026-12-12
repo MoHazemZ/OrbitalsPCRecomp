@@ -2,7 +2,9 @@
 """Start one experimental Orbitals LAN instance or run its SDK link check."""
 import argparse
 import getpass
+import hashlib
 import ipaddress
+import json
 import os
 from pathlib import Path
 import secrets
@@ -110,13 +112,72 @@ def check_shader_layout(game, env):
                 raise ValueError(f"Missing shader translator file {header}. "
                                  "Restore runtime/nvn/gfx/dmsh_abi.h from the matching fork "
                                  "before playing. Missing shaders can leave the screen black.")
-            return
+            return folder
     print("Live shader translator not found. Only previously cached shaders can draw.",
           file=sys.stderr)
 
 
+def shader_folder(game, tools, identity):
+    # Hash small archive indexes and translation inputs, never the full game or each SPIR-V file.
+    fingerprint = hashlib.sha256(identity.encode("ascii"))
+    indexes = sorted((game / "Orbitals_data" / "romfs" / "Orbitals" / "Content" / "Paks").glob("*.utoc"))
+    libs = sorted(p for p in (tools / "xlate_bin").glob("*") if p.suffix in (".dll", ".json"))
+    if not indexes or not libs:
+        return None
+    sources = [tools / name for name in ("nxshader.py", "nxs_front.py", "nxs_cache.py", "nxs_spv.py",
+                                        "nxs_refl.py", "dmsh_abi.py", "dmsh_ampere.py", "dmsh_meshstage.py")]
+    sources.append(tools.resolve().parents[1] / "runtime" / "nvn" / "gfx" / "dmsh_abi.h")
+    for path in indexes + libs + sources:
+        data = path.read_bytes()
+        if path.suffix in (".py", ".h"):
+            data = data.replace(b"\r\n", b"\n")
+        fingerprint.update(path.name.encode("utf-8") + b"\0" + hashlib.sha256(data).digest())
+    return game / "Orbitals_nvn" / ("prepared-" + fingerprint.hexdigest()[:20])
+
+
+def prepared_counts(folder):
+    if not folder:
+        return None
+    try:
+        record = json.loads((folder / "PREPARED").read_text(encoding="utf-8"))
+        chain = (folder / "vk" / "CHAIN").read_text(encoding="ascii").strip()
+        if (not isinstance(record, dict) or len(chain) != 16 or record.get("chain") != chain
+                or (folder / "LAYOUT").read_text(encoding="ascii").strip() != "nxshader-cache 2"):
+            return None
+        ok, total, failed = (record[k] for k in ("validated", "discovered", "failed"))
+        if (all(type(n) is int for n in (ok, total, failed)) and ok > 0 and failed >= 0
+                and ok + failed == total and record.get("invalid") == 0):
+            return ok, total
+    except (OSError, ValueError, KeyError):
+        pass
+    return None
+
+
+def configure_prewarm(game, tools, env):
+    if not tools or not (game / "Orbitals_data" / "exefs" / "main").is_file():
+        return
+    identity = build_id(game / "Orbitals_data")
+    seed = tools / "pipeline_seeds" / (identity + ".tsv")
+    if seed.is_file():
+        env.setdefault("NXRT_VK_PIPELINE_SEED", str(seed))
+    if "NXRT_SHADER_CACHE" in env:
+        return
+    try:
+        folder = shader_folder(game, tools, identity)
+    except OSError as error:
+        print(f"Using the default shader cache. {error}", file=sys.stderr)
+        return
+    counts = prepared_counts(folder)
+    if counts:
+        env["NXRT_SHADER_CACHE"] = str(folder)
+        print(f"Using {counts[0]:,} of {counts[1]:,} pretranslated shaders.", flush=True)
+    elif folder:
+        print("Using the regular shader cache. Choose P before playing to prepare shaders once.")
+
+
 def configure_graphics(game, env):
-    check_shader_layout(game, env)
+    translator = check_shader_layout(game, env)
+    configure_prewarm(game, translator, env)
     # Same renderer and translator environment as tools/release/Play-Orbitals.ps1.
     tools = game / "toolchain"
     if not tools.is_dir():
@@ -134,6 +195,58 @@ def configure_graphics(game, env):
         if folder.is_dir():
             env[var] = str(folder)
             env["PATH"] = str(folder) + os.pathsep + env.get("PATH", "")
+    return translator
+
+
+def prepare_shaders(game, env):
+    tools = configure_graphics(game, env)
+    if not tools or not (tools / "nxs_prepare.py").is_file():
+        raise ValueError("Shader preparation requires the matching nxshader tools.")
+    data = game / "Orbitals_data"
+    folder = shader_folder(game, tools, build_id(data))
+    if not folder:
+        raise ValueError("Missing shader archives or xlate_bin. Check the game installation.")
+    if prepared_counts(folder):
+        print("Already prepared. The next launch will reuse this cache.")
+        return 0
+    if "NXRT_SHADER_CACHE" in env:
+        raise ValueError("Unset NXRT_SHADER_CACHE to use automatic preparation.")
+    work = game / "Orbitals_lan_cache" / "prepare"
+    python = env.get("SWR_PYTHON", sys.executable)
+    decoder = work / "decoder" / "ooz_kraken.dll"
+    if not decoder.is_file():
+        print("Building the archive decoder from pinned source. This step needs MinGW g++.", flush=True)
+        result = subprocess.run([python, "-B", str(tools / "nxs_kraken.py"), "--out", str(decoder.parent)],
+                                cwd=game, env=env)
+        if result.returncode:
+            return result.returncode
+    dotnet = str(Path(env["DOTNET_ROOT"]) / "dotnet.exe") if env.get("DOTNET_ROOT") else "dotnet"
+    command = [python, "-B", str(tools / "nxs_prepare.py"), "--romfs", str(data / "romfs"),
+               "--cache", str(folder), "--work", str(work), "--decoder", str(decoder),
+               "--dotnet", dotnet, "--workers", "4"]
+    print("Preparing shaders before play. Keep this window open. Interrupted work can resume.", flush=True)
+    with subprocess.Popen(command, cwd=game, env=env, stdout=subprocess.PIPE, text=True) as job:
+        last = -1
+        for line in job.stdout:
+            try:
+                event = json.loads(line)
+            except ValueError:
+                print(line, end="")
+                continue
+            if event.get("phase") == "translate" and event.get("discovered"):
+                percent = 100 * (event.get("translated", 0) + event.get("cached", 0)) // event["discovered"]
+                if percent > last:
+                    print(f"Translating shaders {percent}%", flush=True)
+                    last = percent
+            elif event.get("phase") == "error":
+                print(event.get("error"), file=sys.stderr)
+        code = job.wait()
+    counts = prepared_counts(folder)
+    if code not in (0, 2) or not counts:
+        raise ValueError(f"Shader preparation did not finish (exit {code}). The original cache is intact.")
+    ok, total = counts
+    print(f"Prepared {ok:,} of {total:,} shaders. {total - ok:,} could not be translated.")
+    return 0
 
 
 class JoinProgress:
@@ -229,6 +342,8 @@ def launch(args):
     cache.mkdir(exist_ok=True)
     env = dict(os.environ, TEMP=str(cache), TMP=str(cache), TMPDIR=str(cache),
                DOTNET_CLI_HOME=str(cache), PYTHONDONTWRITEBYTECODE="1")
+    if args.role == "prepare":
+        return prepare_shaders(exe.parent, env)
     if args.role == "offline":
         for name in list(env):
             if name.startswith("SWR_LAN_"):
@@ -280,7 +395,7 @@ def menu():
         print("5   Host a game (experimental)")
     else:
         print("    Hosting a game requires the full edition.")
-    print("K   Generate a fresh shared key\nQ   Exit")
+    print("P   Prepare shaders once before playing\nK   Generate a fresh shared key\nQ   Exit")
     while True:
         choice = input("\nChoose an option: ").strip().lower()
         if choice == "q":
@@ -291,6 +406,10 @@ def menu():
             continue
         if choice == "1":
             return launch(argparse.Namespace(role="offline", exe=GAME))
+        if choice == "p":
+            if launch(argparse.Namespace(role="prepare", exe=GAME)):
+                return 1
+            continue
         if choice in ("2", "3", "4") or (choice == "5" and identity == FULL_BUILD):
             role = "host" if choice in ("2", "5") else "join"
             peer = input("Other PC's LAN, Radmin or Tailscale IPv4 address: ").strip()
@@ -303,6 +422,7 @@ def main():
     sub = parser.add_subparsers(dest="role", required=True)
     sub.add_parser("menu", help="interactive Windows launcher")
     sub.add_parser("offline", help="start without LAN").add_argument("--exe", type=Path, default=GAME)
+    sub.add_parser("prepare", help="prepare shaders before launch").add_argument("--exe", type=Path, default=GAME)
     sub.add_parser("key", help="generate a fresh shared key locally")
     for role in ("host", "join"):
         p = sub.add_parser(role)

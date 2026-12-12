@@ -2,7 +2,7 @@
 
 This branch builds on Liftoff v0.1.7.5 and **SwitchRecomp by MZ Labs**. It runs a separate copy on each PC. It does not stream a screen, forward a controller or contact Nintendo matchmaking. LAN is off on ordinary startup.
 
-**Status** — Two copies of the 1.0.5 full edition ran on one Windows PC using distinct loopback addresses and isolated saves. Both reached the opening level. With one scripted controller per copy, the host moved Maki and the client moved Omura. Both copies showed each movement. On two physical PCs the session keys matched, but the first attempt stalled before the lobby. Shared interactions, progression, two-PC gameplay, VPN play and offline local co-op after the changes remain unverified.
+**Status** — Two copies of the 1.0.5 full edition ran on one Windows PC using distinct loopback addresses and isolated saves. With one scripted controller per copy, the host moved Maki and the client moved Omura. Both copies showed each movement. After an initial stalled attempt, a desktop and laptop reached Repair the Ship over the home LAN. The laptop recorded 7,541 game datagrams sent and 5,802 received. That [two-PC test](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/67) used the earlier TCC build. Shared interactions, progression, VPN play and offline local co-op after the changes still need testing.
 
 **Split screen is expected.** [Orbitals uses it in online co-op](https://www.gaming.net/reviews/orbitals-review/). Both PCs show Maki on the left and Omura on the right during the opening gameplay. Each player controls one character.
 
@@ -25,11 +25,21 @@ $env:TEMP = (New-Item -ItemType Directory -Force -Path .\build\temp).FullName
 $env:TMP = $env:TEMP
 $env:TMPDIR = $env:TEMP
 $env:DOTNET_CLI_HOME = $env:TEMP
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\release\setup-windows.ps1 -GameData 'D:\Games\Orbitals\Extracted' -RebuildRuntime -Jobs 4
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\release\setup-windows.ps1 -GameData 'D:\Games\Orbitals\Extracted' -RebuildRuntime -RebuildCode -Jobs 4
 .\games\python\python.exe -B .\tests\native_lan\test_native_lan.py
 ```
 
-Setup installs build tools locally. It normally links game data to the installation. Keep the extracted directory in place. The upstream [build guide](../BUILDING.md) covers other options. Rebuild the runtime even if setup found an older executable. The game code ABI stays the same. For a patch instead of a clone, check out upstream commit `511e6b4c3977db604384c25955910b91132b4df7`, run `git apply --check <patch>` and `git apply <patch>`, then use the same build steps.
+Setup installs build tools locally. It normally links game data to the installation. Keep the extracted directory in place. The upstream [build guide](../BUILDING.md) covers other options. This performance revision changes the build fingerprint. Rebuild the runtime and game module together. For a patch instead of a clone, check out upstream commit `511e6b4c3977db604384c25955910b91132b4df7`, run `git apply --check <patch>` and `git apply <patch>`, then use the same build steps.
+
+## Prepare shaders before playing
+
+Close the game first. On each PC, run `tools\native_lan\Orbitals LAN.cmd` and press **P** once before hosting or joining. From the checkout, `.\games\python\python.exe -B .\tools\native_lan\launch.py prepare` runs the same step. A first run may take a while and needs room for temporary files. Keep both PCs out of the lobby until preparation finishes.
+
+This uses the upstream archive reader, pinned decoder source and translator. The decoder build requires MinGW g++ and may download its verified source the first time. The script reads local game archives and validates the translated modules. Keep the working files and caches private. If interrupted, select **P** again. A partial result shows the exact count. Unsupported instructions can still cause missing effects or stalls.
+
+Options **1**, **4** and **5** reuse the matching prepared cache automatically. The launcher checks the game build, archive indexes and translator files. It leaves the previous cache and saves alone. Explicit `NXRT_SHADER_CACHE` and `NXRT_VK_PIPELINE_SEED` settings take precedence. Remove overrides before preparing.
+
+Vulkan still needs GPU-specific pipelines. During startup, the renderer warms the pipeline list for this game build and the states previously recorded on that PC. New combinations may still take time. Keep each PC's driver cache local. Compare the same scene and settings, and check the runtime log for `pipeline prewarm done` and shader waits on each PC.
 
 ## Connect
 
@@ -42,7 +52,7 @@ Setup installs build tools locally. It normally links game data to the installat
 
 ### Enter the lobby
 
-These steps worked with two full-game copies on one PC.
+These steps worked with two full-game copies on the same network.
 
 1. Press **A** (default keyboard **Space**) on each title screen. Select **Play Local** on both. Skip the **Play Online** main menu option. When the games are connected, the red lobby should show **Play Online** automatically.
 2. Press **A** on each copy to join. Each player can use their own keyboard with **Keyboard player** set to **1**. Once both players show **Ready**, only the host sees **Start**. The host selects it while the client waits.
@@ -106,5 +116,7 @@ The original experimental ZIP sampled controller reports in the video loop. This
 - Pressing **A** once near a door had no visible effect. The next gameplay check needs a working interaction with an on-screen prompt and a checkpoint that both copies can reach.
 
 ## Attribution
+
+The CPU code generator, helper optimizations, Vulkan changes and their reference tests come from Dimi-Sama's [Liftoff 0.1.7.6-rc1 test archive](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/11#issuecomment-7644546140) built on SwitchRecomp by MZ Labs. The archive identifies commit `823c4b828074`. Its local SHA-256 was `69617c83c104b0e080f1426375c279ed68514265028a0627c7a8e1e9964f56fb`. This fork integrates selected source changes into the 0.1.7.5 LAN branch. It is an unofficial build. The LAN prototype and integration were developed with ChatGPT and Codex, with gameplay testing by the fork owner.
 
 SwitchRecomp by MZ Labs, with the original [license](../LICENSE.txt), [notice](../NOTICE.txt) and startup credit preserved. Address handling, guest socket constants, poll conventions and local range checks adapt [Adrià's mkw-recomp socket layer](https://github.com/adriadam10/mkw-recomp/blob/a9bd77294a0e316f4a2cf608fc0ad2ddd3997211/runtime/sdk/ov/ov_socket.c) under its [MIT license](LICENSE-mkw-recomp.txt). The network status and route helpers in `ov_net.c` and `ov_lanaddr.c` informed the design. Mario Kart's game protocol is not used.

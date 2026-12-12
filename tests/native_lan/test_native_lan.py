@@ -1,6 +1,7 @@
 # Python 3.10+ | Orbitals.exe and SDK test process | Win64 | UE5, minor version unverified
 from contextlib import redirect_stdout
 import io
+import json
 import os
 from pathlib import Path
 import secrets
@@ -80,6 +81,57 @@ class LaunchTests(unittest.TestCase):
             source.mkdir(parents=True)
             live.rename(source / live.name)
             launch.configure_graphics(game, {})
+
+    def test_prepared_cache_is_bound_to_the_archive_and_translator(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            game = root / "games" / "Orbitals"
+            data = game / "Orbitals_data"
+            archive = data / "romfs" / "Orbitals" / "Content" / "Paks" / "game.utoc"
+            main = data / "exefs" / "main"
+            tools = root / "games" / "nxshader"
+            header = root / "runtime" / "nvn" / "gfx" / "dmsh_abi.h"
+            seed = tools / "pipeline_seeds" / (launch.FULL_BUILD + ".tsv")
+            translator = tools / "xlate_bin" / "dmsh_xlate.dll"
+            for path in (archive, main, header, seed, translator):
+                path.parent.mkdir(parents=True)
+                path.touch()
+            main.write_bytes(b"NSO0".ljust(64, b"\0") + bytes.fromhex(launch.FULL_BUILD) + bytes(16))
+            for name in ("nxs_live", "nxs_prepare", "nxshader", "nxs_front", "nxs_cache", "nxs_spv",
+                         "nxs_refl", "dmsh_abi", "dmsh_ampere", "dmsh_meshstage"):
+                (tools / (name + ".py")).touch()
+            cache = launch.shader_folder(game, tools, launch.FULL_BUILD)
+            (cache / "vk").mkdir(parents=True)
+            (cache / "LAYOUT").write_text("nxshader-cache 2\n")
+            chain = "abcdefff12345678"
+            (cache / "vk" / "CHAIN").write_text(chain)
+            (cache / "PREPARED").write_text(json.dumps(dict(chain=chain, validated=7, discovered=8,
+                                                            invalid=0, failed=1)))
+            with redirect_stdout(io.StringIO()):
+                env = {}
+                launch.configure_graphics(game, env)
+                self.assertEqual(env["NXRT_SHADER_CACHE"], str(cache))
+                self.assertEqual(env["NXRT_VK_PIPELINE_SEED"], str(seed))
+                self.assertEqual(launch.prepare_shaders(game, {}), 0)
+                custom = {"NXRT_SHADER_CACHE": "mine", "NXRT_VK_PIPELINE_SEED": "other"}
+                launch.configure_graphics(game, custom)
+                self.assertEqual(custom["NXRT_SHADER_CACHE"], "mine")
+                self.assertEqual(custom["NXRT_VK_PIPELINE_SEED"], "other")
+                for path in (archive, translator, header):
+                    path.write_bytes(b"new")
+                    env = {}
+                    launch.configure_graphics(game, env)
+                    self.assertNotIn("NXRT_SHADER_CACHE", env)
+                    path.write_bytes(b"")
+                (cache / "vk" / "CHAIN").write_text("0000000000000000")
+                self.assertIsNone(launch.prepared_counts(cache))
+                (cache / "PREPARED").write_text("{")
+                self.assertIsNone(launch.prepared_counts(cache))
+                main.write_bytes(b"NSO0".ljust(96, b"\0"))
+                env = {}
+                launch.configure_graphics(game, env)
+                self.assertNotIn("NXRT_VK_PIPELINE_SEED", env)
+                self.assertNotIn("NXRT_SHADER_CACHE", env)
 
     def test_peers(self):
         for a, b in (("26.10.1.2", "26.10.1.3"), ("100.64.0.1", "100.127.255.254"),

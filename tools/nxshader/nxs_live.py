@@ -198,6 +198,20 @@ def prewarm(a):
     return 2 if counts['failed'] else 0
 
 
+def untranslated(keys, cache, chain, done):
+    """Only probe entries actually requested by the renderer in this session."""
+    missing = []
+    for key in keys:
+        try:
+            if cache.lookup(key, chain):
+                done.add(key)
+                continue
+        except (OSError, ValueError):
+            pass  # A new capture can replace an interrupted publish.
+        missing.append(key)
+    return missing
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--dump', required=True, action='append'); ap.add_argument('--cache', required=True)
@@ -233,15 +247,8 @@ def main():
     if not same_chain:
         cache.set_chain(b.chain)
     say('ready: translator %s, chain %s, dumps %s' % (xl.id, b.chain, a.dump))
+    # Reading the whole prepared cache here touches gigabytes of SPIR-V at boot.
     done = set()
-    for name in os.listdir(vk) if same_chain else ():
-        if not name.endswith('.json') or len(name) != 21:
-            continue
-        key = name[:-5]
-        try:
-            if cache.lookup(key, b.chain): done.add(key)
-        except (OSError, ValueError):
-            pass   # An interrupted publish can be replaced from its dump.
     failed, retry = {}, {}
     last_write = None
     rescan_at = 0.0
@@ -276,6 +283,9 @@ def main():
                 # Rescan after each batch so a request never waits for the entire backlog to finish.
                 part = sorted(pending, key=lambda key: (-pending[key], key))[:a.batch]
                 rescan_at = 0.0
+                if same_chain:
+                    part = untranslated(part, cache, b.chain, done)
+                    if not part: continue
                 t0 = time.monotonic()
                 try: out = b.make(part, pool if a.jobs > 1 else None)
                 except Exception: say(traceback.format_exc()); out = {k: {'status': 'failed'} for k in part}

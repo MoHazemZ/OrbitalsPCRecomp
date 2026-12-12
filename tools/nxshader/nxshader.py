@@ -89,7 +89,8 @@ def spirv_val(path):
     there (the same validator spirv-val runs, with its default options), else with spirv-val; NXSHADER_VAL_PROCESS=1 forces spirv-val"""
     lib = _spirv_tools_lib()
     if lib is not None:
-        data = open(path, 'rb').read()
+        with open(path, 'rb') as stream:
+            data = stream.read()
         if len(data) % 4: return 'error: the module is not a whole number of words'
         ctx = lib.spvContextCreate(SPV_ENV_VULKAN_1_3)
         diag = ctypes.c_void_p()
