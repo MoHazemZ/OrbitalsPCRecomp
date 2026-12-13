@@ -19,6 +19,84 @@ import launch
 
 
 class LaunchTests(unittest.TestCase):
+    def test_audio_defaults_and_muted_launch_warning(self):
+        for env, muted in (({}, False), ({"SWR_AUDIO_MUTE": "1"}, True), ({"SWR_AUDIO_VOLUME": "0"}, True)):
+            log = io.StringIO()
+            with mock.patch.object(launch.subprocess, "Popen") as run, redirect_stdout(log):
+                with launch.start_game(["Orbitals.exe"], Path("Orbitals.exe"), env.copy(), "game"):
+                    pass
+            self.assertEqual(run.call_args.kwargs["env"], env)
+            self.assertEqual("Game audio is muted" in log.getvalue(), muted)
+
+    def test_display_override_is_explicit_and_checked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "Orbitals.exe"
+            cmd = [str(exe), "--renderer=vulkan"]
+            exe.write_bytes(b"NXRT_VK_STAGGER_COOLING")
+            with self.assertRaises(ValueError):
+                launch.select_runtime(cmd, exe, "smooth", "1920x1200")
+            exe.write_bytes(b"NXRT_VK_STAGGER_COOLING 1280x800 1920x1200 2560x1600")
+            for mode in ("1280x800", "1920x1200", "2560x1600"):
+                self.assertEqual(launch.select_runtime(cmd, exe, "smooth", mode),
+                                 [*cmd, "--docked=1", "--display_resolution=" + mode])
+            self.assertEqual(launch.select_runtime(cmd, exe, "smooth"), cmd)
+            self.assertEqual(len(cmd), 2)
+            for frames, display in (("fast", "1920x1200"), ("smooth", "1920x1200x")):
+                with self.assertRaises(ValueError):
+                    launch.select_runtime(cmd, exe, frames, display)
+
+    def test_menu_resolution_is_local_to_each_launch(self):
+        with mock.patch.object(launch, "build_id", return_value=launch.FULL_BUILD), \
+                mock.patch.object(launch, "launch", return_value=0) as run, \
+                mock.patch("builtins.input", side_effect=["r", "1", "r", "4", "127.0.0.2", "f", "1"]), \
+                redirect_stdout(io.StringIO()):
+            launch.menu()
+            launch.menu("smooth", "1920x1200")
+            launch.menu("smooth", "1920x1200")
+        selected = [(c.args[0].role, c.args[0].frames, c.args[0].display) for c in run.call_args_list]
+        self.assertEqual(selected, [("offline", "smooth", "1920x1200"),
+                                    ("join", "smooth", "1280x800"), ("offline", "game", "game")])
+
+    def test_smooth_profile_is_opt_in(self):
+        fast, smooth = {}, {}
+        custom = {"NXRT_VK_STAGGER_COOLING": "0"}
+        with redirect_stdout(io.StringIO()):
+            launch.apply_frame_profile(fast, "fast")
+            launch.apply_frame_profile(smooth, "smooth")
+            launch.apply_frame_profile(custom, "smooth")
+        self.assertEqual(smooth, dict(fast, NXRT_VK_STAGGER_COOLING="1"))
+        self.assertEqual(custom, dict(fast, NXRT_VK_STAGGER_COOLING="0"))
+
+    def test_companion_does_not_replace_standard_runtime(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "Orbitals.exe"
+            other = exe.with_name("Orbitals-Smooth.exe")
+            command = [str(exe), "--renderer=vulkan"]
+            marker = b"NXRT_VK_STAGGER_COOLING"
+            exe.write_bytes(b"old")
+            with self.assertRaises(ValueError):
+                launch.select_runtime(command, exe, "smooth")
+            other.write_bytes(marker)
+            for profile in ("fast", "game", "60"):
+                self.assertEqual(launch.select_runtime(command, exe, profile), command)
+            self.assertEqual(launch.select_runtime(command, exe, "smooth"),
+                             [str(other), "--renderer=vulkan"])
+            self.assertEqual(exe.read_bytes(), b"old")
+            other.unlink()
+            exe.write_bytes(marker)
+            self.assertEqual(launch.select_runtime(command, exe, "smooth"), command)
+
+    def test_smooth_process_settings_fall_back_cleanly(self):
+        with mock.patch.object(launch, "prefer_interactive_timing", side_effect=OSError) as timing, \
+                mock.patch.object(launch, "prefer_fast_cores", return_value=0), \
+                mock.patch.object(launch, "select_runtime", side_effect=lambda cmd, *_: cmd), \
+                redirect_stdout(io.StringIO()):
+            for mode in ("game", "60", "fast", "smooth"):
+                cmd = [sys.executable, "-B", "-c", "raise SystemExit(3)"]
+                with launch.start_game(cmd, Path(sys.executable), dict(os.environ), mode) as proc:
+                    self.assertEqual(proc.wait(), 3)
+            timing.assert_called_once_with(proc.pid)
+
     def test_frame_profiles_are_opt_in_and_honor_overrides(self):
         env = {"SWR_PRESENT_INTERVAL": "2", "NXRT_VK_COMPLETION_WAKE": "0"}
         original = env.copy()

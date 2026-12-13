@@ -191,6 +191,7 @@ class GraphicsTest(unittest.TestCase):
         for preset, resolution, expected in (
             ("High", "1080p (console)", []),
             ("High", "1440p", ["display_resolution=1440"]),
+            ("High", "1920×1200", ["display_resolution=1920x1200"]),
             ("High", "2560×1080 (ultrawide)", ["display_resolution=2560x1080"]),
             ("High", "3440×1440 (ultrawide)", ["display_resolution=3440x1440"]),
             ("Low", "1440p", []),

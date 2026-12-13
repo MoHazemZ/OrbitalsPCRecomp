@@ -27,7 +27,10 @@ ENGINE = Path("Orbitals/Saved/Config/Switch2/Engine.ini")
 FRONTEND = "/Game/Orbitals/Maps/MainMenu/P_FrontEnd"
 DRIVER = "/Script/OnlineSubsystemUtils.IpNetDriver"
 FRAME_PROFILES = {"game": "Game settings", "60": "Native 60 FPS target",
-                  "fast": "Native 60 FPS target + CPU and GPU timing options"}
+                  "fast": "Native 60 FPS target + CPU and GPU timing options",
+                  "smooth": "Native 60 FPS target + staggered memory checks"}
+DISPLAY_MODES = {"game": "Game settings", "1920x1200": "1920x1200 (16:10)",
+                 "1280x800": "1280x800 (16:10)", "2560x1600": "2560x1600 (16:10)"}
 
 
 def scope(ip):
@@ -367,15 +370,39 @@ def prefer_fast_cores(pid):
         kernel.CloseHandle(child)
 
 
+def prefer_interactive_timing(pid):
+    """Opt only this child out of Windows execution-speed and timer throttling."""
+    if sys.platform != "win32":
+        return False
+    import ctypes as c
+    kernel = c.WinDLL("kernel32", use_last_error=True)
+    request = getattr(kernel, "SetProcessInformation", None)
+    if request is None:
+        return False
+    kernel.OpenProcess.restype = c.c_void_p
+    child = c.c_void_p(kernel.OpenProcess(0x0200, False, pid))  # PROCESS_SET_INFORMATION
+    if not child:
+        return False
+    try:
+        # PROCESS_POWER_THROTTLING_STATE v1. Older Windows builds lack the timer flag.
+        for mask in (0x1 | 0x4, 0x1):
+            state = (c.c_uint32 * 3)(1, mask, 0)
+            if request(child, 4, c.byref(state), c.sizeof(state)):  # ProcessPowerThrottling
+                return True
+        return False
+    finally:
+        kernel.CloseHandle(child)
+
+
 def apply_frame_profile(env, frames):
     """Set per-launch overrides only for gameplay. Leave custom overrides intact."""
     if frames == "game":
         return
-    if frames not in ("60", "fast"):
+    if frames not in ("60", "fast", "smooth"):
         raise ValueError("Unknown frame profile")
     env.setdefault("SWR_PRESENT_INTERVAL", "1")
     env.setdefault("SWR_ASYNC_SUBMIT", "1")
-    if frames == "fast":
+    if frames in ("fast", "smooth"):
         env.setdefault("SWR_SYNC_TARGET_FENCE", "1")
         env.setdefault("NXRT_VK_COMPLETION_WAKE", "1")
         # Keep the emulated display clock. Avoid a second wait before presenting
@@ -383,6 +410,8 @@ def apply_frame_profile(env, frames):
         if env["SWR_PRESENT_INTERVAL"] == "1" and env["SWR_ASYNC_SUBMIT"] == "1":
             env.setdefault("SWR_PACE", "0")
             env.setdefault("NXRT_VK_PRESENT", "mailbox")
+    if frames == "smooth":
+        env.setdefault("NXRT_VK_STAGGER_COOLING", "1")
     if env["SWR_PRESENT_INTERVAL"] != "1" or env["SWR_ASYNC_SUBMIT"] != "1":
         print("Custom environment settings override the native 60 FPS profile.", flush=True)
     else:
@@ -390,17 +419,50 @@ def apply_frame_profile(env, frames):
               flush=True)
 
 
+def select_runtime(command, exe, frames, display="game"):
+    if display not in DISPLAY_MODES:
+        raise ValueError("Unsupported display mode")
+    if display != "game" and frames != "smooth":
+        raise ValueError("Select the Smooth profile for a 16:10 display override.")
+    if frames != "smooth":
+        return command
+    # The private add-on lives alongside the user's GCC installation. A
+    # source build can instead have the updated renderer in Orbitals.exe.
+    companion = exe.with_name("Orbitals-Smooth.exe")
+    runtime = companion if exe.name == "Orbitals.exe" and companion.is_file() else exe
+    markers = runtime.read_bytes()
+    if b"NXRT_VK_STAGGER_COOLING" not in markers:
+        raise ValueError("Smooth needs the updated Vulkan runtime. Choose Fast or install the full add-on.")
+    result = [str(runtime), *command[1:]]
+    if display != "game":
+        if display.encode("ascii") not in markers:
+            raise ValueError("Install the 16:10 runtime or choose Game settings.")
+        # UE reads r.SetRes on the TV path. Leave both INI files untouched.
+        result.extend(["--docked=1", "--display_resolution=" + display])
+    return result
+
+
 @contextmanager
 def start_game(command, exe, env, frames):
+    command = select_runtime(command, exe, frames, env.get("SWR_ORBITALS_DISPLAY", "game"))
+    if env.get("SWR_AUDIO_MUTE", "").startswith("1") or env.get("SWR_AUDIO_VOLUME") == "0":
+        print("Game audio is muted by the launch environment.", flush=True)
     apply_frame_profile(env, frames)
     with subprocess.Popen(command, cwd=exe.parent, env=env) as proc:
-        if frames == "fast":
+        if frames in ("fast", "smooth"):
             try:
                 count = prefer_fast_cores(proc.pid)
             except OSError:
                 count = 0
             print(f"Game scheduled on {count} performance cores." if count
                   else "Using Windows CPU scheduling.", flush=True)
+        if frames == "smooth":
+            try:
+                timing = prefer_interactive_timing(proc.pid)
+            except OSError:
+                timing = False
+            print("Requested interactive timing for this game process." if timing
+                  else "Using the Windows default for game timing.", flush=True)
         yield proc
 
 
@@ -457,6 +519,7 @@ def launch(args):
                DOTNET_CLI_HOME=str(cache), PYTHONDONTWRITEBYTECODE="1")
     if args.role == "prepare":
         return prepare_shaders(exe.parent, env)
+    env["SWR_ORBITALS_DISPLAY"] = getattr(args, "display", "game")
     if args.role == "offline":
         for name in list(env):
             if name.startswith("SWR_LAN_"):
@@ -498,7 +561,7 @@ def launch(args):
         return code
 
 
-def menu(frames="game"):
+def menu(frames="game", display="game"):
     identity = build_id(GAME.with_name("Orbitals_data"))
     edition = "Friend's Pass" if identity == PASS_BUILD else "Full" if identity == FULL_BUILD else "Unknown"
     print(f"\nOrbitals 1.0.5  |  {edition}  |  Experimental LAN\nSwitchRecomp by MZ Labs\n")
@@ -510,6 +573,7 @@ def menu(frames="game"):
         print("    Hosting a game requires the full edition.")
     print("P   Prepare shaders once before playing\nK   Generate a fresh shared key\nQ   Exit")
     print(f"F   Change frame profile  |  {FRAME_PROFILES[frames]}")
+    print(f"R   Change resolution     |  {DISPLAY_MODES[display]}  (16:10 uses Smooth)")
     while True:
         choice = input("\nChoose an option: ").strip().lower()
         if choice == "q":
@@ -517,14 +581,22 @@ def menu(frames="game"):
         if choice == "f":
             profiles = tuple(FRAME_PROFILES)
             frames = profiles[(profiles.index(frames) + 1) % len(profiles)]
-            print(f"For this launch only  |  {FRAME_PROFILES[frames]}")
+            display = "game"
+            print(f"For this launch only  |  {FRAME_PROFILES[frames]}  |  {DISPLAY_MODES[display]}")
+            continue
+        if choice == "r":
+            modes = tuple(DISPLAY_MODES)
+            display = modes[(modes.index(display) + 1) % len(modes)]
+            if display != "game":
+                frames = "smooth"
+            print(f"For this launch only  |  {FRAME_PROFILES[frames]}  |  {DISPLAY_MODES[display]}")
             continue
         if choice == "k":
             print("Share this privately with the other player for this session only.")
             print(secrets.token_hex(16))
             continue
         if choice == "1":
-            return launch(argparse.Namespace(role="offline", exe=GAME, frames=frames))
+            return launch(argparse.Namespace(role="offline", exe=GAME, frames=frames, display=display))
         if choice == "p":
             if launch(argparse.Namespace(role="prepare", exe=GAME)):
                 return 1
@@ -533,7 +605,7 @@ def menu(frames="game"):
             role = "host" if choice in ("2", "5") else "join"
             peer = input("Other PC's LAN, Radmin or Tailscale IPv4 address: ").strip()
             return launch(argparse.Namespace(role=role, peer=peer, exe=GAME, bind=None,
-                                             check=choice in ("2", "3"), port=47015, frames=frames))
+                                             check=choice in ("2", "3"), port=47015, frames=frames, display=display))
 
 
 def main():
@@ -542,6 +614,8 @@ def main():
     frame_args = argparse.ArgumentParser(add_help=False)
     frame_args.add_argument("--frames", choices=tuple(FRAME_PROFILES), default="game",
                             help="optional per-process frame profile for gameplay only")
+    frame_args.add_argument("--display", choices=tuple(DISPLAY_MODES), default="game",
+                            help="16:10 TV resolution override for the Smooth runtime")
     sub.add_parser("menu", help="interactive Windows launcher", parents=[frame_args])
     offline = sub.add_parser("offline", help="start without LAN", parents=[frame_args])
     offline.add_argument("--exe", type=Path, default=GAME)
@@ -560,7 +634,7 @@ def main():
         return 0
     try:
         if args.role == "menu":
-            return menu(args.frames)
+            return menu(args.frames, args.display)
         return launch(args)
     except (OSError, ValueError, EOFError) as error:
         print(error, file=sys.stderr)

@@ -33,15 +33,16 @@ Setup installs build tools locally. It normally links game data to the installat
 
 ## Native frame rate options
 
-Press **F** before choosing **1**, **4** or **5**. The selection lasts one launch. The same profiles are available as `--frames game`, `--frames 60` and `--frames fast` on the menu, offline, host and join commands. The standard launcher starts with game settings. Connection checks and shader preparation ignore the selection.
+Press **F** before choosing **1**, **4** or **5**. The selection lasts one launch. The same profiles are available as `--frames game`, `--frames 60`, `--frames fast` and `--frames smooth` on the menu, offline, host and join commands. The standard launcher starts with game settings. Connection checks and shader preparation ignore the selection.
 
 | Choice | What it changes |
 | --- | --- |
 | Game settings | Leaves the frame rate and scheduling to the port and your INI. |
 | Native 60 FPS target | Requests one vblank per frame and moves NVN translation to a separate thread, as in the port's experimental `ue_fps=60` mode. |
 | Native 60 FPS target + CPU and GPU timing options | Waits on the requested GPU fence, wakes the completion thread on submission and requests Vulkan mailbox presentation. It removes the extra pacing wait while keeping the 60 Hz emulated display. On supported hybrid Windows x64 CPUs it selects one logical processor on each fast core for the game process. |
+| Native 60 FPS target + staggered memory checks | Uses Fast and spreads Vulkan page checks across 240 frames. It requests interactive timing only for the new game process. |
 
-Start the interactive menu with the last option already selected.
+Start the interactive menu with Fast selected.
 
 ```powershell
 .\games\python\python.exe -B .\tools\native_lan\launch.py menu --frames fast
@@ -58,6 +59,20 @@ This uses the upstream archive reader, pinned decoder source and translator. The
 Options **1**, **4** and **5** reuse the matching prepared cache automatically. The launcher checks the game build, archive indexes and translator files. It leaves the previous cache and saves alone. Explicit `NXRT_SHADER_CACHE` and `NXRT_VK_PIPELINE_SEED` settings take precedence. Remove overrides before preparing.
 
 Vulkan still needs GPU-specific pipelines. During startup, the renderer warms the pipeline list for this game build and the states previously recorded on that PC. For the first run, leave both copies at **A Start** while this finishes. The LAN console reports the number built, already available and skipped when a list is processed. New combinations may still take time. Keep each PC's driver cache local. Compare the same scene and settings, and check the runtime log for `pipeline prewarm done` and shader waits on each PC.
+
+## 16:10 display and audio
+
+These options require the Smooth patch or the companion runtime. For a new source build, apply the patch to the upstream commit listed above before running setup. Launch the menu with the panel resolution selected.
+
+```powershell
+.\games\python\python.exe -B .\tools\native_lan\launch.py menu --frames smooth --display 1920x1200
+```
+
+On an existing GCC LAN installation, extract the companion ZIP next to `Start Orbitals.cmd` and open **Start Orbitals Smooth.cmd**. Select **1** offline, **5** to host or **4** to join. If a firewall rule is tied to the old executable, the game now uses `games\Orbitals\Orbitals-Smooth.exe`. The connection tests still use the original runtime. Keep any allow rule limited to the other PC.
+
+Press **R** to cycle 1920×1200, 1280×800, 2560×1600 and Game settings. **F** resets the resolution to Game settings when changing profiles. A 16:10 selection enables TV mode for this launch, changes the Unreal viewport and leaves the configured internal 3D quality alone. Use **F1 → Display → TV resolution** to preview another size while TV mode is active. Movies use a centered 16:9 canvas for the picture and subtitles. Some menu artwork also has black bars. In a source build the graphics page offers **16:10** under **Aspect ratio**.
+
+The launcher leaves Windows volume unchanged. Check **F1 → Audio → Master volume** and the Orbitals entry in the Windows volume mixer if sound is missing. A launch warning indicates an inherited `SWR_AUDIO_MUTE=1` or `SWR_AUDIO_VOLUME=0`. Clear that override in the terminal you use to launch the game. The companion shares the normal installation's saves, shader caches and game module. To return to the previous build, close the game and use the original shortcut.
 
 ## Connect
 
@@ -147,7 +162,22 @@ We measured one full 1.0.5 GCC process in offline split-screen on the same i7-13
 
 Average FPS uses the change in the Vulkan present counter divided by elapsed time between two gameplay captures. Typical p95 is the median of the 95th-percentile frame intervals from complete 300-frame reporting windows within the sample. The last column uses the largest maximum from those windows. Partial windows at the endpoints are excluded from both latency columns. All tests reused the prepared shader cache. No shader translation waits were logged in these runs. Slow frames remained, including texture uploads and GPU waits. These short samples do not establish sustained 60 FPS or two-PC performance.
 
-In the fast run the complete windows ranged from 37.16 to 57.20 FPS. The separate game-side `frames.csv` recorded 24 intervals longer than 50 ms, with a peak of 123.14 ms, from one second after the opening capture until the last capture. That measures the game’s submission cadence. The table measures Vulkan presents. The input script’s 36.5 seconds took 36.5 seconds on the log clock. This checks basic pacing in the sample, leaving longer sessions and network timing unverified.
+In the Fast run the complete windows ranged from 37.16 to 57.20 FPS. The 36.5-second input script took 36.5 seconds on the log clock.
+
+### Smooth and 16:10 follow-up
+
+These samples also used one offline process. The two windowed runs used 1920×1080 captures. For the last two samples we verified 1920×1200 source, viewport and window with both players visible. The first three rows follow the same route. The last row uses repeated movement in the same session.
+
+| Profile and sample | Seconds | Average FPS | p95 frame time | Longest interval | Over 50 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Fast, 720×405 window, muted | 74.67 | 44.86 | 32.61 ms | 123.14 ms | 18 |
+| Smooth, 720×405 window, muted | 74.54 | 45.77 | 31.24 ms | 68.43 ms | 4 |
+| Smooth, 1920×1200, sound on, opening walk | 74.31 | 47.73 | 26.87 ms | 54.42 ms | 3 |
+| Smooth, 1920×1200, sound on, repeated movement | 62.64 | 45.50 | 29.35 ms | 185.22 ms | 1 |
+
+The average uses Vulkan presents. The three frame-time columns use the game’s `frames.csv` submission intervals. Match the `n` column to the screenshot present numbers because the log and CSV start at different times. Discard the first second after the initial capture and stop before the final capture. Counting by raw log seconds would incorrectly include capture stalls. The p95 here uses individual intervals across the sample.
+
+Windows reported sound in the game session at the title and in split-screen. The runtime reported zero audio underrun frames. In the repeated movement test the renderer logged 100 ms of texture uploads on frame 11755 and 64 ms of GPU waits on frame 11757. Both reported 0 ms of pipeline creation. Preparing shaders alone cannot address this stall. CPU speed and memory pressure varied across the runs. None reached sustained 60 FPS. Two-PC behavior with this profile remains untested.
 
 ## Implementation and limits
 

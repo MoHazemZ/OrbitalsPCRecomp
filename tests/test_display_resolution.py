@@ -52,6 +52,10 @@ class ResolutionTest(unittest.TestCase):
           parse("3440x1440");assert(g_opt_display_w==3440 && g_opt_display_h==1440);
           parse("3840x1080");assert(g_opt_display_w==3840 && g_opt_display_h==1080);
           parse("5120x1440");assert(g_opt_display_w==5120 && g_opt_display_h==1440);
+          parse("1920x1200");assert(g_opt_display_w==1920 && g_opt_display_h==1200);
+          parse("1280x800");assert(g_opt_display_w==1280 && g_opt_display_h==800);
+          parse("2560x1600");assert(g_opt_display_w==2560 && g_opt_display_h==1600);
+          parse("1920x1200x");assert(!g_opt_display_w && !g_opt_display_h);
         }'''
         with tempfile.TemporaryDirectory() as d:
             path = Path(d)

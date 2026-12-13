@@ -103,9 +103,12 @@ void orbitals_movie_tick(void){
   if(!enabled || !orbitals_display_available() || !g_opt_display_h) return;
   int playing=swr_movie_playing();
   if(playing && !movie_switched){
-    if(g_opt_display_w*9<=g_opt_display_h*16*1.01) return;   /* 16:9 already */
+    int tall=g_opt_display_w*10==g_opt_display_h*16;
+    if(!tall && g_opt_display_w*9<=g_opt_display_h*16*1.01) return;
     movie_user_w=g_opt_display_w; movie_user_h=g_opt_display_h; movie_switched=1;
-    display_apply(g_opt_display_h*16/9,g_opt_display_h,"for a movie (16:9)");
+    /* Keep the width of a 16:10 panel. Letterbox the movie and its subtitle canvas together. */
+    if(tall) display_apply(movie_user_w,movie_user_w*9/16,"for a movie (16:9)");
+    else display_apply(movie_user_h*16/9,movie_user_h,"for a movie (16:9)");
   } else if(!playing && movie_switched){
     movie_switched=0;
     display_apply(movie_user_w,movie_user_h,"after the movie");

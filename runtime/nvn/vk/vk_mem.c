@@ -2,6 +2,7 @@
 // nxnative's Metal backend wraps each pool zero-copy (newBufferWithBytesNoCopy, unified memory); a discrete GPU needs copies, and importing guest memory
 // as host memory is what research/01 lesson 10 rules out. Behaviour of pool lookups follows nvn_mtl.m (mtl_pool_add, pool_find); the rest is new.
 #include "vk_mem.h"
+#include "vk_page_cooling.h"
 #include "vk_submit.h"
 #include "vk_flight.h"
 #include "vk_wb_core.h"   // the ring, plans and post room, with no Vulkan in them (tests/test_wb_core.c)
@@ -13,7 +14,7 @@
 
 void dm_guest_write_prepare(void *addr, size_t len);   // host/crash.c: unprotect before the host writes guest memory
 
-enum { PAGE = 4096, GRAN = 2u << 20, HOT_STREAK = 3, HOT_COOL_FRAMES = 240, MAXPOOL = 16384, RUN_MAX = 1024, MAXWIN = 32 };
+enum { PAGE = 4096, GRAN = 2u << 20, HOT_STREAK = 3, MAXPOOL = 16384, RUN_MAX = 1024, MAXWIN = 32 };
 enum { SHADOW_PAGES = 16 };
 // A pool larger than the device's largest buffer (AMD: 2 GiB; the game's biggest pool is 3.4 GiB) gets several buffers, windows over it. With sparse
 // binding and aliasing the windows overlap and share the same memory, so any range up to the overlap fits in one of them; otherwise they are side by side.
@@ -1126,9 +1127,19 @@ void vkm_stats(vkm_stats_t *s) {
 void vkm_frame_tick(uint64_t frame) {
     static vkm_stats_t prev; static uint64_t prev_frame, t_prev;
     g_frame = frame + 1; g_budget_used = 0; g_seen_on = vkc_int("use_seen", 1);
-    if (frame % HOT_COOL_FRAMES == 0) {   // hot pages cool down: protected again at their next copy; written again, they come back within HOT_STREAK frames
+    static int stagger = -1;
+    if (stagger < 0) {
+        stagger = vkc_int("stagger_cooling", 0) == 1;
+        if (stagger) VKLOG("spreading hot page checks across %d frames (NXRT_VK_STAGGER_COOLING)", VKM_COOL_PERIOD);
+    }
+    if (stagger || frame % VKM_COOL_PERIOD == 0) {
         AcquireSRWLockShared(&g_lk);
-        for (int i = 0; i < g_npool; i++) { pool_t_ *p = g_pool[i]; for (uint64_t k = 0; k < p->npages; k++) if (p->hot[k]) { p->hot[k] = 0; p->up[k] = 0; p->streak[k] = 0; } p->hot_n = 0; }   // copied (and protected) again at the next sync
+        for (int i = 0; i < g_npool; i++) {
+            pool_t_ *p = g_pool[i];
+            if (p->hot_n)
+                p->hot_n -= vkm_cool_pages(p->base, p->npages, frame, p->hot,
+                                          p->streak, p->up, stagger);
+        }
         ReleaseSRWLockShared(&g_lk);
     }
     if (frame % 60 || frame == prev_frame) return;

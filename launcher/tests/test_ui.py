@@ -474,7 +474,7 @@ class LauncherWindowTest(LauncherWindow):
         app.show("Graphics")
         aspect = self.row(app, "Aspect ratio")
         resolution = self.row(app, "TV resolution")
-        self.assertEqual(aspect.choices(), ["16:9", "21:9", "32:9"])
+        self.assertEqual(aspect.choices(), ["16:9", "16:10", "21:9", "32:9"])
         self.assertEqual(aspect.get(), "21:9")
         self.assertEqual(resolution.choices(), ["2560×1080 (ultrawide)", "3440×1440 (ultrawide)"])
 
@@ -493,6 +493,10 @@ class LauncherWindowTest(LauncherWindow):
         self.assertEqual(resolution.get(), "1440p")
         self.assertEqual(self.row(app, "Window size").get(), "1280x800")
         resolution.take("1080p (console)")
+        aspect.take("16:10")
+        self.assertEqual(resolution.choices(), ["1280×800", "1920×1200", "2560×1600"])
+        self.assertEqual(resolution.get(), "1920×1200")
+        self.assertEqual(self.row(app, "Window size").get(), "1280x800")
         aspect.take("32:9")
         self.assertEqual(resolution.get(), "3840×1080 (32:9)")
 

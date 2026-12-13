@@ -249,6 +249,9 @@ static void ini_apply(const char* k, const char* v){
       long height=strtol(v,&end,10);
       g_opt_display_h= !*end && (height==1440 || height==1620 || height==1800 || height==2160)? (int)height : 0;
       g_opt_display_w=g_opt_display_h*16/9;
+      if(!strcmp(v,"1280x800")){ g_opt_display_w=1280; g_opt_display_h=800; }
+      if(!strcmp(v,"1920x1200")){ g_opt_display_w=1920; g_opt_display_h=1200; }
+      if(!strcmp(v,"2560x1600")){ g_opt_display_w=2560; g_opt_display_h=1600; }
       if(!strcmp(v,"2560x1080")){ g_opt_display_w=2560; g_opt_display_h=1080; }
       if(!strcmp(v,"3440x1440")){ g_opt_display_w=3440; g_opt_display_h=1440; }
       if(!strcmp(v,"3840x1080")){ g_opt_display_w=3840; g_opt_display_h=1080; }
@@ -344,7 +347,7 @@ typedef struct { const char* title; const IniOpt* o; } IniSec;
 
 static const IniOpt INI_DISPLAY[]={
   {"docked","0","1 = TV mode (1920x1080 / 1600x900 games), 0 = handheld mode (1280x720)"},
-  {"display_resolution","0","TV resolution: 0 = default, 1440 / 1620 / 1800 / 2160 = 16:9, 2560x1080 / 3440x1440 / 3840x1080 / 5120x1440 = experimental ultrawide"},
+  {"display_resolution","0","TV resolution: 0 = default, 1440 / 1620 / 1800 / 2160 = 16:9, 1280x800 / 1920x1200 / 2560x1600 = 16:10, 2560x1080 / 3440x1440 / 3840x1080 / 5120x1440 = experimental ultrawide"},
   {"fov","100","Gameplay field of view in percent of the game's own: 70 to 150 (also in the F10 menu)"},
   {"ultrawide_fov","1","Wider than 16:9 (display_resolution): 1 = keep the vertical view and show more at the sides, 0 = the game's own (crops top and bottom)"},
   {"fullscreen","1","1 = start in fullscreen (F11 or Alt+Enter toggles it in game)"},
@@ -584,6 +587,11 @@ static void split_path(const char* argv0){
   char* s1=strrchr(p,'/'), *s2=strrchr(p,'\\'), *s=s1>s2? s1 : s2;
   const char* base= s? s+1 : p;
   strncpy(g_exename,base,255); char* dot=strrchr(g_exename,'.'); if(dot && (!strcmp(dot,".exe")||!strcmp(dot,".EXE"))) *dot=0;
+#ifdef _WIN32
+  /* The optional side-by-side build shares the normal installation's data,
+     module, INI, saves and caches. The original executable stays untouched. */
+  if(!strcmp(g_exename,"Orbitals-Smooth")) strcpy(g_exename,"Orbitals");
+#endif
   if(s){ s[1]=0; strncpy(g_exedir,p,1023); } else g_exedir[0]=0;
 }
 
@@ -625,6 +633,7 @@ int swr_main(int argc, char** argv){
     const char* value=separator+1;
     backend_ini(key,value);
     if(!strcmp(key,"docked")) g_opt_docked=atoi(value);
+    if(!strcmp(key,"display_resolution")) ini_apply(key,value);
     if(!strcmp(key,"fps_limit")){
       g_opt_fps=atoi(value);
       if(g_opt_fps!=30 && g_opt_fps<60 && g_opt_fps!=0) g_opt_fps=60;

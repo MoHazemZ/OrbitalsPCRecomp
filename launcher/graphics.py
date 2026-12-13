@@ -17,6 +17,7 @@ RENDER_SCALE = {"960x540": "50", "1280x720": "66.6667", "1600x900": "83.3333"}
 RENDER_MODES = ("TV", "Portable", *RENDER_SCALE)
 TV_RESOLUTIONS_BY_ASPECT = {
     "16:9": {"1080p (console)": 0, "1440p": 1440, "1620p": 1620, "1800p": 1800, "2160p (4K)": 2160},
+    "16:10": {"1280×800": "1280x800", "1920×1200": "1920x1200", "2560×1600": "2560x1600"},
     "21:9": {"2560×1080 (ultrawide)": "2560x1080", "3440×1440 (ultrawide)": "3440x1440"},
     "32:9": {"3840×1080 (32:9)": "3840x1080", "5120×1440 (32:9)": "5120x1440"},
 }
@@ -67,8 +68,8 @@ MODE_NOTES = {
     **{size: f"{size.replace('x', '×')} scene resolution with the TV profile. The HUD follows TV resolution." for size in RENDER_SCALE},
 }
 # Output sizes are the physical window/swapchain dimensions.
-OUTPUT_SIZES = ("960x540", "1280x720", "1280x800", "1600x900", "1920x1080", "2560x1080",
-                "2560x1440", "3440x1440", "3840x1080", "3840x2160", "5120x1440")
+OUTPUT_SIZES = ("960x540", "1280x720", "1280x800", "1600x900", "1920x1080", "1920x1200", "2560x1080",
+                "2560x1440", "2560x1600", "3440x1440", "3840x1080", "3840x2160", "5120x1440")
 
 
 def output_sizes(native=None):
